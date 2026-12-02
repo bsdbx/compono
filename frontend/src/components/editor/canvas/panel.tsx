@@ -80,6 +80,9 @@ const FIELD_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
     },
     pattern: { text: "Text to match", pattern: "\\d+" },
     "format-number": { currency: "Currency code" },
+    json: { text: '{"title":"Pro"}' },
+    date: { text: "YYYY-MM-DD", timestamp: "Unix milliseconds" },
+    "format-date": { locale: "en-GB" },
   };
 
 const KINDS: Readonly<Record<string, string>> = {

@@ -3,6 +3,7 @@
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Final
 
 from pydantic import JsonValue
@@ -43,8 +44,36 @@ class Element:
     key: str = ""
 
 
-# None is Nothing. A Choice is its option, a Date is a datetime in UTC, an Object is a dict of its fields
-type Value = None | bool | int | float | str | datetime | Element | dict[str, Value]
+# Tuples preserve JSON arrays inside Objects without adding a List socket type.
+type Value = (
+    None
+    | bool
+    | int
+    | float
+    | str
+    | datetime
+    | Element
+    | dict[str, Value]
+    | tuple[Value, ...]
+)
+
+
+def number_text(value: float) -> str:
+    """Use the same thresholds and exponent spelling as JavaScript's number strings."""
+    if value == 0:
+        return "0"
+    decimal = Decimal(repr(value))
+    if -6 <= decimal.adjusted() < 21:
+        plain = format(decimal, "f")
+        return plain.rstrip("0").rstrip(".") if "." in plain else plain
+    coefficient, _, exponent = format(decimal.normalize(), "e").partition("e")
+    return f"{coefficient}e{int(exponent):+d}"
+
+
+def iso_date(value: datetime) -> str:
+    return (
+        value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )
 
 
 def from_json(json: JsonValue, socket_type: SocketType) -> Value:
@@ -140,5 +169,7 @@ def to_json(value: Value) -> JsonValue:
             return value.isoformat()
         case dict():
             return {name: to_json(item) for name, item in value.items()}
+        case tuple():
+            return [to_json(item) for item in value]
         case _:
             return value

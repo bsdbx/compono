@@ -195,6 +195,8 @@ def literal(value: Value) -> str:
                 f"{object_key(name)}: {literal(field)}" for name, field in value.items()
             )
             return f"{{{fields}}}"
+        case tuple():
+            return f"[{', '.join(map(literal, value))}]"
         case _:
             raise TypeError(f"{value!r} has no literal")
 
