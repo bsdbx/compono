@@ -28,21 +28,19 @@ from compono.graph.sockets import (
     AnyType,
     BooleanType,
     ChoiceType,
-    NothingType,
-    NumberType,
-    ObjectType,
-    SocketType,
     TextType,
 )
-from compono.graph.values import Value, number_text
+from compono.graph.values import Value, number_text, type_of
 
-MODES: Final = ChoiceType(options=("Parse", "Stringify"))
+MODES: Final = ChoiceType(options=("Parse", "Parse array", "Stringify"))
 TEXT: Final = TextType()
 SOURCE: Final = Input("text", "Text", TEXT, "")
 VALUE: Final = Input(
     "value",
     "Value",
-    AnyType(allowed_kinds=("boolean", "number", "text", "choice", "object", "date")),
+    AnyType(
+        allowed_kinds=("boolean", "number", "text", "choice", "object", "list", "date")
+    ),
     wire_only=True,
 )
 MAX_DEPTH: Final = 32
@@ -70,32 +68,14 @@ def _unicode(value: str) -> str:
     return value
 
 
-def _parse(source: str) -> dict[str, Value] | None:
+def _parse(source: str, array: bool) -> Value:
     try:
         raw = cast(JsonValue, json.loads(source, parse_int=float))
-        if isinstance(raw, dict):
-            return {_unicode(name): _read(value, 1) for name, value in raw.items()}
+        if isinstance(raw, list if array else dict):
+            return _read(raw)
     except ValueError, RecursionError:
         pass
     return None
-
-
-def _shape(value: Value) -> SocketType:
-    match value:
-        case dict():
-            return ObjectType(
-                fields={name: _shape(item) for name, item in value.items()}
-            )
-        case bool():
-            return BooleanType()
-        case int() | float():
-            return NumberType(integer=float(value).is_integer())
-        case str():
-            return TEXT
-        case None:
-            return NothingType()
-        case _:
-            return AnyType()
 
 
 def _sockets(context: SocketsContext) -> Sockets:
@@ -108,12 +88,17 @@ def _sockets(context: SocketsContext) -> Sockets:
         )
     brought = context.wired_values.get("text")
     source = brought if isinstance(brought, str) else context.typed.get("text")
-    parsed = _parse(source) if isinstance(source, str) else None
+    array = mode == "Parse array"
+    parsed = _parse(source, array) if isinstance(source, str) else None
+    shape = type_of(parsed if parsed is not None else () if array else {})
+    result = (
+        Output("list", "List", shape) if array else Output("object", "Object", shape)
+    )
     return Sockets(
         inputs=(SOURCE,),
         inactive_inputs=(VALUE,),
         outputs=(
-            Output("object", "Object", _shape(parsed if parsed is not None else {})),
+            result,
             Output("valid", "Valid", BooleanType()),
         ),
     )
@@ -155,8 +140,9 @@ def _stringify(value: Value) -> str:
 def _evaluate(context: EvaluateContext) -> Mapping[str, Value]:
     if context.properties["op"] == "Stringify":
         return {"text": _stringify(context.inputs["value"])}
-    parsed = _parse(text(context.inputs["text"]))
-    return {"object": parsed, "valid": parsed is not None}
+    array = context.properties["op"] == "Parse array"
+    parsed = _parse(text(context.inputs["text"]), array)
+    return {"list" if array else "object": parsed, "valid": parsed is not None}
 
 
 def _code(context: CodeContext) -> Mapping[str, Code]:
@@ -181,6 +167,9 @@ def _code(context: CodeContext) -> Mapping[str, Code]:
         }
 
     source = js_of(context.inputs["text"])
+    array = operation == "Parse array" or any(
+        output.id == "list" for output in context.outputs
+    )
     parsed = (
         "((source) => { const clean = (text) => !/[\\uD800-\\uDFFF]/u.test(text); "
         f"const valid = (value, depth = 0) => depth <= {MAX_DEPTH} && ("
@@ -188,11 +177,13 @@ def _code(context: CodeContext) -> Mapping[str, Code]:
         'typeof value === "string" ? clean(value) : value === null || typeof value !== "object" || '
         "globalThis.Object.entries(value).every(([key, item]) => clean(key) && valid(item, depth + 1))); "
         'try { const value = globalThis.JSON.parse(source ?? ""); '
-        'return value && typeof value === "object" && !globalThis.Array.isArray(value) && valid(value) ? value : null; '
+        f'return value && typeof value === "object" && globalThis.Array.isArray(value) === {str(array).lower()} && valid(value) ? value : null; '
         f"}} catch {{ return null; }} }})({source})"
     )
     return {
-        "object": Js(f"({stringify} ? null : {parsed})" if stringify else parsed),
+        "list" if array else "object": Js(
+            f"({stringify} ? null : {parsed})" if stringify else parsed
+        ),
         "valid": Js(
             f"(!({stringify}) && {parsed} !== null)"
             if stringify

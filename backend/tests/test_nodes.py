@@ -15,6 +15,7 @@ from compono.graph.sockets import (
     BooleanType,
     ChoiceType,
     ElementType,
+    ListType,
     NothingType,
     NumberType,
     ObjectType,
@@ -121,6 +122,18 @@ def test_the_node_types_and_their_categories() -> None:
         ("date-math", "Date"),
         ("format-date", "Date"),
         ("date-difference", "Date"),
+        ("list", "Lists"),
+        ("range", "Lists"),
+        ("list-length", "Lists"),
+        ("get-item", "Lists"),
+        ("slice-list", "Lists"),
+        ("concat-lists", "Lists"),
+        ("map", "Lists"),
+        ("filter", "Lists"),
+        ("sort", "Lists"),
+        ("for-each", "Lists"),
+        ("repeat-input", "Lists"),
+        ("repeat-output", "Lists"),
     ]
 
 
@@ -271,7 +284,6 @@ def test_an_element_puts_its_text_children_and_attributes_together() -> None:
                     "title": "The Pro plan",
                     "role": "region",
                     "tabindex": 0,
-                    "lang": "en",
                     "hidden": True,
                 },
             ),
@@ -290,7 +302,6 @@ def test_an_element_puts_its_text_children_and_attributes_together() -> None:
             ("id", "pro"),
             ("title", "The Pro plan"),
             ("role", "region"),
-            ("lang", "en"),
             ("tabindex", 0),
             ("hidden", True),
         ),
@@ -336,14 +347,14 @@ def test_an_elements_sockets_follow_its_tag() -> None:
             [],
             None,
             "h2",
-            Element(tag="img", attributes=(("src", "/logo.svg"),)),
+            Element(tag="img", attributes=(("src", "/logo.svg"), ("alt", ""))),
             "No choice selected",
         ),
         (
             ["a"],
             None,
             "h2",
-            Element(tag="img", attributes=(("src", "/logo.svg"),)),
+            Element(tag="img", attributes=(("src", "/logo.svg"), ("alt", ""))),
             "No choice selected",
         ),
         (["a"], "a", "a", Element(tag="a"), None),
@@ -352,7 +363,7 @@ def test_an_elements_sockets_follow_its_tag() -> None:
             ["a", "Large"],
             "Large",
             "h2",
-            Element(tag="img", attributes=(("src", "/logo.svg"),)),
+            Element(tag="img", attributes=(("src", "/logo.svg"), ("alt", ""))),
             "Tag can't be Large",
         ),
     ],
@@ -413,6 +424,39 @@ def test_a_link_that_goes_somewhere_is_kept(link: str) -> None:
     element = output(evaluation, "cta", "element")
     assert isinstance(element, Element)
     assert element.attributes == (("href", link),)
+
+
+def test_changing_element_tags_keeps_inactive_wires_without_using_them() -> None:
+    def for_tag(tag: str) -> Evaluation:
+        return run(
+            [
+                node("child", "element", values={"tag": "span", "text": "A child"}),
+                node("text", "text", properties={"value": "Some text"}),
+                node(
+                    "parent",
+                    "element",
+                    values={"tag": tag, "src": "/image.svg"},
+                    groups={"children": ["row"]},
+                ),
+            ],
+            [
+                wire("child", "child.element", "parent.children/row"),
+                wire("text", "text.value", "parent.text"),
+            ],
+        )
+
+    image = for_tag("img")
+    assert image.wires == {}
+    assert image.inactive_wires == {"child", "text"}
+    assert output(image, "parent", "element") == Element(
+        tag="img", attributes=(("src", "/image.svg"), ("alt", ""))
+    )
+    section = for_tag("section")
+    assert section.wires == {}
+    assert section.inactive_wires == set()
+    assert output(section, "parent", "element") == Element(
+        tag="section", children=("Some text", Element("span", children=("A child",)))
+    )
 
 
 @pytest.mark.parametrize(
@@ -524,6 +568,37 @@ def test_value_nodes_give_the_value_set_on_them() -> None:
     }
 
 
+def test_wired_value_settings_determine_the_output_socket_type() -> None:
+    evaluation = run(
+        [
+            node("mode", "choice", properties={"value": "Integer"}),
+            node("link_mode", "choice", properties={"value": "Link"}),
+            node("tag", "text", properties={"value": "h3"}),
+            node("number", "number", exposed=["subtype"]),
+            node("text", "text", exposed=["subtype"], properties={"value": "/plans"}),
+            node("choice", "choice", exposed=["value"]),
+            node("anchor", "element", values={"tag": "a"}),
+        ],
+        [
+            wire("integer", "mode.value", "number.subtype"),
+            wire("link", "link_mode.value", "text.subtype"),
+            wire("tag", "tag.value", "choice.value"),
+            wire("href", "text.value", "anchor.href"),
+        ],
+    )
+    assert evaluation.wires == {}
+    assert evaluation.nodes["number"].sockets.outputs[0].type == NumberType(
+        integer=True
+    )
+    assert evaluation.nodes["text"].sockets.outputs[0].type == LINK
+    assert evaluation.nodes["choice"].sockets.outputs[0].type == ChoiceType(
+        options=("h3",)
+    )
+    assert output(evaluation, "anchor", "element") == Element(
+        tag="a", attributes=(("href", "/plans"),)
+    )
+
+
 def test_values_set_on_a_node_show_there() -> None:
     on_node = {
         node_type.type: [each.id for each in node_type.properties if each.on_node]
@@ -568,6 +643,18 @@ def test_values_set_on_a_node_show_there() -> None:
         "date-math": [],
         "format-date": [],
         "date-difference": [],
+        "list": [],
+        "range": [],
+        "list-length": [],
+        "get-item": [],
+        "slice-list": [],
+        "concat-lists": [],
+        "map": [],
+        "filter": [],
+        "sort": [],
+        "for-each": [],
+        "repeat-input": [],
+        "repeat-output": [],
     }
 
 
@@ -982,8 +1069,7 @@ def test_an_element_refuses_a_tag_that_isnt_html_from_any_wire() -> None:
         inputs={"tag": "script", "text": "", "class": ""},
         groups={"children": ()},
         properties={
-            name: None
-            for name in ["id", "key", "title", "role", "tabindex", "lang", "hidden"]
+            name: None for name in ["id", "key", "title", "role", "tabindex", "hidden"]
         },
         props=[],
     )
@@ -1030,6 +1116,48 @@ def test_an_unselected_choice_does_not_set_the_type_of_a_switch() -> None:
 
     assert evaluation.wires == {"w1": "No choice selected"}
     assert output(evaluation, "switch", "result") == "Fallback"
+
+
+def test_a_nothing_branch_keeps_the_type_of_the_other_switch_branch() -> None:
+    evaluation = run(
+        [
+            node("nothing", "nothing"),
+            node("text", "text", properties={"value": "Fallback"}),
+            node("switch", "switch", values={"condition": False}),
+        ],
+        [
+            wire("yes", "nothing.value", "switch.true"),
+            wire("no", "text.value", "switch.false"),
+        ],
+    )
+    assert evaluation.wires == {}
+    assert evaluation.nodes["switch"].sockets.outputs[0].type == TEXT
+    assert output(evaluation, "switch", "result") == "Fallback"
+
+
+@pytest.mark.parametrize(
+    ("kind", "first", "second"),
+    [("switch", "true", "false"), ("default", "value", "fallback")],
+)
+def test_alternatives_can_supply_different_choices(
+    kind: str, first: str, second: str
+) -> None:
+    evaluation = run(
+        [
+            node("one", "choice", properties={"value": "h2"}),
+            node("two", "choice", properties={"value": "h3"}),
+            node("select", kind),
+        ],
+        [
+            wire("first", "one.value", f"select.{first}"),
+            wire("second", "two.value", f"select.{second}"),
+        ],
+    )
+    assert evaluation.wires == {}
+    assert evaluation.nodes["select"].sockets.outputs[0].type == ChoiceType(
+        options=("h2", "h3")
+    )
+    assert output(evaluation, "select", "result") == "h2"
 
 
 @pytest.mark.parametrize(
@@ -1083,6 +1211,7 @@ def test_a_switch_condition_is_on_until_set_and_nothing_leaves_it_so() -> None:
         ("Less", 9.5, 10, True),
         ("Less or equal", 10, 10, True),
         ("Greater", "b", "a", True),
+        ("Less", "😀", "\ue000", True),
         ("Greater or equal", "a", "b", False),
         ("Less", None, 10, False),
         ("Equal", None, None, True),
@@ -1596,6 +1725,8 @@ def test_search_uses_the_selected_operation(
         ("Pattern", r"\s+", "-", True, "Pro-plan-plan"),
         ("Pattern", r"\s+", "-", False, "Pro-plan plan"),
         ("Pattern", r"$", "!", True, "Pro plan plan!"),
+        ("Pattern", "[]", "!", True, "Pro plan plan"),
+        ("Pattern", "[^]", "!", True, "!" * 13),
     ],
 )
 def test_replace_handles_literal_text_and_patterns(
@@ -1625,6 +1756,9 @@ def test_replace_handles_literal_text_and_patterns(
         ("Test", r"\d+", True),
         ("First match", r"\d+", "1042"),
         ("First match", r"^\d+", None),
+        ("First match", r"\uD83D\uDE80", "🚀"),
+        ("First match", "[^]", "O"),
+        ("First match", "[]", None),
     ],
 )
 def test_pattern_tests_or_extracts_the_first_match(
@@ -1635,7 +1769,7 @@ def test_pattern_tests_or_extracts_the_first_match(
             node(
                 "match",
                 "pattern",
-                values={"text": "Order 1042", "pattern": pattern},
+                values={"text": "Order 🚀 1042", "pattern": pattern},
                 properties={"op": mode},
             )
         ]
@@ -1643,8 +1777,9 @@ def test_pattern_tests_or_extracts_the_first_match(
     assert output(evaluation, "match", "result") == expected
 
 
-def test_invalid_patterns_report_a_node_error() -> None:
-    evaluation = run([node("match", "pattern", values={"pattern": "["})])
+@pytest.mark.parametrize("pattern", ["[", "(?=Order)", r"(Order)\1"])
+def test_invalid_patterns_report_a_node_error(pattern: str) -> None:
+    evaluation = run([node("match", "pattern", values={"pattern": pattern})])
     assert evaluation.nodes["match"].error == "Invalid or unsupported pattern"
 
 
@@ -1693,6 +1828,10 @@ def test_json_infers_fields_and_preserves_nested_arrays_when_stringifying() -> N
     )
     assert output(evaluation, "parse", "valid") is True
     assert output(evaluation, "fields", "field:title") == "Pro"
+    sockets = {
+        socket.id: socket.type for socket in evaluation.nodes["fields"].sockets.outputs
+    }
+    assert sockets["field:options"] == ListType(item=TEXT)
     assert (
         output(evaluation, "stringify", "text")
         == '{"1":3,"2":true,"title":"Pro","options":["annual",null]}'
@@ -1709,6 +1848,91 @@ def test_json_parse_reports_invalid_object_text_without_a_node_error(
     assert output(evaluation, "parse", "object") is None
     assert output(evaluation, "parse", "valid") is False
     assert evaluation.nodes["parse"].error is None
+
+
+def test_list_nodes_infer_fields_and_preserve_items_through_transforms() -> None:
+    evaluation = run(
+        [
+            node(
+                "json",
+                "json",
+                properties={"op": "Parse array"},
+                values={
+                    "text": '[{"name":"Free","price":0},{"name":"Plus","price":10},{"name":"Pro","price":20}]'
+                },
+            ),
+            node("filter", "filter", values={"field": "price", "op": "Is truthy"}),
+            node("sort", "sort", values={"field": "price", "order": "Descending"}),
+            node("map", "map", values={"field": "name"}),
+            node("slice", "slice-list", values={"start": -1}),
+            node(
+                "list",
+                "list",
+                groups={"items": ["second", "first"]},
+                values={"items/first": "Alpha", "items/second": "Beta"},
+            ),
+            node("concat", "concat-lists"),
+            node("length", "list-length"),
+            node("at", "get-item", values={"index": 1}),
+            node("missing", "get-item", values={"index": 10}),
+        ],
+        [
+            wire("json", "json.list", "filter.list"),
+            wire("filter", "filter.list", "sort.list"),
+            wire("sort", "sort.list", "map.list"),
+            wire("map", "map.list", "slice.list"),
+            wire("left", "slice.list", "concat.a"),
+            wire("right", "list.list", "concat.b"),
+            wire("length", "concat.list", "length.list"),
+            wire("index", "concat.list", "at.list"),
+            wire("missing", "concat.list", "missing.list"),
+        ],
+    )
+    assert evaluation.wires == {}
+    assert output(evaluation, "concat", "list") == ("Plus", "Beta", "Alpha")
+    assert output(evaluation, "length", "length") == 3
+    assert output(evaluation, "at", "item") == "Beta"
+    assert output(evaluation, "missing", "item") is None
+    assert evaluation.nodes["at"].sockets.outputs[0].type == TEXT
+
+
+def test_range_handles_descending_values_and_limits_allocations() -> None:
+    evaluation = run(
+        [
+            node("descending", "range", values={"start": 10, "end": 1, "step": -3}),
+            node("zero", "range", values={"step": 0}),
+            node("large", "range", values={"end": 1_000_000}),
+        ]
+    )
+    assert output(evaluation, "descending", "list") == (10, 7, 4)
+    assert evaluation.nodes["zero"].error == "Range Step must not be zero"
+    assert evaluation.nodes["large"].error == "Range can produce up to 10000 items"
+
+
+def test_auto_list_widens_integer_items_to_decimal_for_a_decimal_wire() -> None:
+    evaluation = run(
+        [
+            node("integer", "number", properties={"subtype": "Integer", "value": 2}),
+            node("decimal", "number", properties={"value": 2.5}),
+            node("auto", "list", groups={"items": ["a", "b"]}),
+            node(
+                "strict",
+                "list",
+                properties={"item_type": "Integer"},
+                groups={"items": ["a"]},
+            ),
+        ],
+        [
+            wire("int", "integer.value", "auto.items/a"),
+            wire("decimal", "decimal.value", "auto.items/b"),
+            wire("rejected", "decimal.value", "strict.items/a"),
+        ],
+    )
+    assert evaluation.nodes["auto"].sockets.outputs[0].type == ListType(
+        item=NumberType()
+    )
+    assert output(evaluation, "auto", "list") == (2, 2.5)
+    assert evaluation.wires == {"rejected": "Number can't go into Integer"}
 
 
 @pytest.mark.parametrize(
@@ -1772,6 +1996,61 @@ def test_date_nodes_wire_together_with_calendar_months_and_utc_formatting() -> N
     assert output(evaluation, "format", "text") == "2024-02-29T16:30:00.000Z"
     assert output(evaluation, "difference") == -1
     assert evaluation.nodes["difference"].sockets.outputs[0].label == "Months"
+
+
+@pytest.mark.parametrize(
+    ("mode", "valid"),
+    [("From text", True), ("From parts", False), ("From timestamp", True)],
+)
+def test_a_date_with_a_wired_source_keeps_its_valid_output(
+    mode: str, valid: bool
+) -> None:
+    evaluation = run(
+        [
+            node("input", "component-input"),
+            node(
+                "date",
+                "date",
+                values={"text": "2024-02-29", "year": 2026, "month": 2, "day": 29},
+            ),
+            node("result", "element", exposed=["hidden"]),
+        ],
+        [
+            wire("mode", "input.mode", "date.mode"),
+            wire("valid", "date.valid", "result.hidden"),
+        ],
+        [
+            prop(
+                "mode",
+                "mode",
+                {
+                    "kind": "choice",
+                    "options": ["From text", "From parts", "From timestamp"],
+                },
+                default=mode,
+            ),
+        ],
+    )
+    assert evaluation.wires == {}
+    assert output(evaluation, "date", "valid") is valid
+    assert output(evaluation, "result", "element") == Element(
+        "div", attributes=(("hidden", True),) if valid else ()
+    )
+
+
+def test_format_date_keeps_the_base_locale_when_an_extension_is_supplied() -> None:
+    evaluation = run(
+        [
+            node("date", "date", values={"text": "2024-02-29T16:30Z"}),
+            node(
+                "format",
+                "format-date",
+                values={"mode": "Date and time", "locale": "en-US-u-hc-h23"},
+            ),
+        ],
+        [wire("date", "date.date", "format.date")],
+    )
+    assert output(evaluation, "format", "text") == "February 29, 2024, 4:30 PM"
 
 
 @pytest.mark.parametrize(

@@ -32,12 +32,13 @@ export function accepts(into: SocketType, out: SocketType): boolean {
             accepts(field, out.fields[name] as SocketType),
         )
       );
+    case "list":
+      return out.kind === "list" && accepts(into.item, out.item);
     default:
       return into.kind === out.kind;
   }
 }
 
-/** The color of a socket and its wires, by type. */
 type Kind = NonNullable<SocketType["kind"]>;
 
 const SOCKET_NAMES: Record<Kind, string> = {
@@ -46,6 +47,7 @@ const SOCKET_NAMES: Record<Kind, string> = {
   text: "Text",
   choice: "Choice",
   object: "Object",
+  list: "List",
   date: "Date",
   element: "Element",
   slot: "Element",
@@ -55,6 +57,9 @@ const SOCKET_NAMES: Record<Kind, string> = {
 
 /** A group's entries are named for the accepted type, independently of their connected values. */
 export function socketTypeName(type: SocketType): string {
+  if (type.kind === "list" && type.item.kind !== "any") {
+    return `List of ${socketTypeName(type.item)}`;
+  }
   return SOCKET_NAMES[type.kind ?? "any"];
 }
 
@@ -64,21 +69,7 @@ export function groupItemLabel(group: GroupSocket, index: number): string {
     : socketTypeName(group.type);
 }
 
-export const SOCKET_COLOR: Record<Kind, string> = {
-  boolean: "bg-socket-boolean",
-  number: "bg-socket-number",
-  text: "bg-socket-text",
-  choice: "bg-socket-choice",
-  object: "bg-socket-object",
-  date: "bg-socket-date",
-  element: "bg-socket-element",
-  slot: "bg-socket-element",
-  nothing: "bg-socket-nothing",
-  any: "bg-socket-any",
-};
-
-/** The same colors, for wires drawn in SVG. */
-export const WIRE_COLOR: Record<Kind, string> = {
+const SOCKET_COLORS: Record<Exclude<Kind, "list">, string> = {
   boolean: "var(--socket-boolean)",
   number: "var(--socket-number)",
   text: "var(--socket-text)",
@@ -90,3 +81,10 @@ export const WIRE_COLOR: Record<Kind, string> = {
   nothing: "var(--socket-nothing)",
   any: "var(--socket-any)",
 };
+
+/** List sockets and wires take their color from the item type. */
+export function socketColor(type?: SocketType): string {
+  return type?.kind === "list"
+    ? socketColor(type.item)
+    : SOCKET_COLORS[type?.kind ?? "any"];
+}

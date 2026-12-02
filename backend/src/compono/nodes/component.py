@@ -14,8 +14,17 @@ from compono.graph.node_types import (
     Sockets,
     SocketsContext,
 )
-from compono.graph.sockets import AnyType, NothingType, SlotType, name_of
-from compono.graph.values import Value, from_json
+from compono.graph.repeats import REPEAT_OUTPUT
+from compono.graph.sockets import (
+    AnyType,
+    ListType,
+    NothingType,
+    ObjectType,
+    SlotType,
+    SocketType,
+    name_of,
+)
+from compono.graph.values import Value, from_json, type_of
 
 CATEGORY: Final = "Component"
 
@@ -46,8 +55,35 @@ def _check(props: Sequence[Prop]) -> None:
 
 def _input_sockets(context: SocketsContext) -> Sockets:
     _check(context.props)
+
+    def socket_type(prop: Prop) -> SocketType:
+        declared = prop.type
+        values = context.prop_values
+        default = from_json(prop.default, declared)
+        sample = values.get(prop.id, default) if values is not None else default
+        if (
+            isinstance(declared, ObjectType)
+            and not declared.fields
+            and isinstance(sample, dict)
+        ):
+            return type_of(sample)
+        if (
+            isinstance(declared, ListType)
+            and isinstance(sample, tuple)
+            and sample
+            and (
+                isinstance(declared.item, AnyType)
+                or isinstance(declared.item, ObjectType)
+                and not declared.item.fields
+            )
+        ):
+            return type_of(sample)
+        return declared
+
     return Sockets(
-        outputs=tuple(Output(prop.id, prop.name, prop.type) for prop in context.props)
+        outputs=tuple(
+            Output(prop.id, prop.name, socket_type(prop)) for prop in context.props
+        )
     )
 
 
@@ -98,8 +134,13 @@ def render_path(
         return RenderPath(None, set(), {})
 
     sources: dict[str, list[str]] = {}
+    zone_outputs = {node.id for node in graph.nodes if node.type == REPEAT_OUTPUT}
     for wire in graph.wires:
-        if wire.id not in refused and wire.id not in inactive:
+        if (
+            wire.to.node not in zone_outputs
+            and wire.id not in refused
+            and wire.id not in inactive
+        ):
             sources.setdefault(wire.to.node, []).append(wire.from_.node)
 
     nodes = {output.id}
@@ -113,7 +154,10 @@ def render_path(
     errors = {
         wire.id: refused[wire.id]
         for wire in graph.wires
-        if wire.to.node in nodes and wire.id in refused and wire.id not in inactive
+        if wire.to.node in nodes
+        and wire.to.node not in zone_outputs
+        and wire.id in refused
+        and wire.id not in inactive
     }
     return RenderPath(output, nodes, errors)
 

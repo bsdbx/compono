@@ -1,11 +1,14 @@
 """Tests of turning a component's graph into a JSX file."""
 
 from collections.abc import Mapping
+from uuid import uuid4
 
 import pytest
 from pydantic import JsonValue
 
 from compono.code import CodeError, component_name, generate
+from compono.graph.evaluate import evaluate
+from compono.graph.library import component_type, with_components
 from compono.graph.model import Graph, ObjectField
 from compono.graph.node_types import (
     CodeContext,
@@ -18,7 +21,7 @@ from compono.graph.node_types import (
     text,
 )
 from compono.graph.sockets import BooleanType, TextType
-from compono.graph.values import Value
+from compono.graph.values import Element, Value
 from compono.nodes import NODE_TYPES
 from compono.nodes.component import new_graph
 
@@ -66,6 +69,61 @@ def test_a_new_component_renders_nothing() -> None:
 
     assert generated.filename == "NavBar.jsx"
     assert generated.code == "export default function NavBar() {\n  return null;\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("kind", "socket_type", "default", "destination", "expected"),
+    [
+        ("boolean", {"kind": "boolean"}, False, "hidden", "hidden={inputValue}"),
+        ("text", TEXT, "Hi", "text", "{inputValue}"),
+        ("choice", TEXT, "h3", "tag", ".includes("),
+    ],
+)
+def test_a_value_can_forward_a_component_prop_into_exported_code(
+    kind: str,
+    socket_type: JsonValue,
+    default: JsonValue,
+    destination: str,
+    expected: str,
+) -> None:
+    written = code(
+        [
+            node("input", "component-input"),
+            node("value", kind, exposed=["value"]),
+            node("body", "element", exposed=["hidden"]),
+            node("out", "component-output"),
+        ],
+        [
+            wire("prop", "input.value", "value.value"),
+            wire("value", "value.value", f"body.{destination}"),
+            wire("render", "body.element", "out.render"),
+        ],
+        [prop("value", "inputValue", socket_type, default=default)],
+    )
+    assert expected in written
+
+
+def test_an_integer_value_checks_the_runtime_prop_before_conversion() -> None:
+    written = code(
+        [
+            node("input", "component-input"),
+            node(
+                "number", "number", properties={"subtype": "Integer"}, exposed=["value"]
+            ),
+            node("convert", "convert"),
+            node("body", "element"),
+            node("out", "component-output"),
+        ],
+        [
+            wire("prop", "input.value", "number.value"),
+            wire("number", "number.value", "convert.value"),
+            wire("text", "convert.result", "body.text"),
+            wire("render", "body.element", "out.render"),
+        ],
+        [prop("value", "count", {"kind": "number"}, default=2)],
+    )
+    assert "globalThis.Number.isInteger(value)" in written
+    assert '((count ?? 0), "Integer")' in written
 
 
 def test_object_code_uses_literals_for_keys_and_expressions_for_inputs() -> None:
@@ -133,7 +191,10 @@ def test_break_object_exports_an_access_to_the_wired_field() -> None:
         ],
     )
 
-    assert '<h2>{(content)?.["page/title"] ?? "Fallback"}</h2>' in written
+    assert (
+        "globalThis.Object.hasOwn(object, field) ? object[field] : undefined" in written
+    )
+    assert '(content, "page/title") ?? "Fallback"' in written
 
 
 def test_set_field_and_merge_objects_export_in_override_order() -> None:
@@ -163,11 +224,13 @@ def test_set_field_and_merge_objects_export_in_override_order() -> None:
         ],
     )
 
+    assert '...((base ?? {"item/title": null})), ...(' in written
+    assert '((overrides ?? {"item/title": null}), "item/title", label)' in written
     assert (
-        '...((base ?? {"item/title": null})), '
-        '...({...((overrides ?? {"item/title": null})), "item/title": label})'
-    ) in written
-    assert '?.["item/title"]' in written
+        "globalThis.Object.hasOwn(object, field) ? {...object, [field]: value} : object"
+        in written
+    )
+    assert '}, "item/title")' in written
 
 
 def test_set_field_exports_a_wired_field_selector() -> None:
@@ -202,7 +265,8 @@ def test_set_field_exports_a_wired_field_selector() -> None:
     )
 
     assert (
-        '["title", "subtitle"].includes(field) ? {...object, [field]: value} : object'
+        '["title", "subtitle"].includes(field) && object != null && '
+        "globalThis.Object.hasOwn(object, field) ? {...object, [field]: value} : object"
         in written
     )
     assert ', key, "Updated")' in written
@@ -424,12 +488,49 @@ def test_a_tag_from_a_prop_is_a_variable_named_apart_from_the_component(
         'export default function Tag({ level = "h2" }) {\n'
         f'  const Tag2 = {expression} ?? "h2";\n'
         "  return (\n"
-        "    <Tag2>\n"
+        '    <Tag2 alt={Tag2 === "img" ? "" : undefined}>\n'
         '      {["br", "hr", "img"].includes(Tag2) ? null : "Hi"}\n'
         "    </Tag2>\n"
         "  );\n"
         "}\n"
     )
+
+
+def test_a_runtime_tag_uses_the_attributes_and_children_for_that_tag() -> None:
+    written = code(
+        [
+            node("input", "component-input"),
+            node(
+                "parent",
+                "element",
+                values={"tag": "img", "src": "/logo.svg", "href": "#home"},
+                groups={"children": ["row"]},
+            ),
+            node("badge", "element", values={"tag": "strong", "text": "Badge"}),
+            node("output", "component-output"),
+        ],
+        [
+            wire("tag", "input.kind", "parent.tag"),
+            wire("label", "input.label", "parent.text"),
+            wire("child", "badge.element", "parent.children/row"),
+            wire("render", "parent.element", "output.render"),
+        ],
+        [
+            prop(
+                "kind",
+                "kind",
+                {"kind": "choice", "options": ["a", "img", "p"]},
+                default="img",
+            ),
+            prop("label", "label", TEXT, default="Hello"),
+        ],
+    )
+    assert 'href={Tag === "a" ? "#home" : undefined}' in written
+    assert 'src={Tag === "img" ? "/logo.svg" : undefined}' in written
+    assert 'alt={Tag === "img" ? "" : undefined}' in written
+    assert '["br", "hr", "img"].includes(Tag) ? null' in written
+    assert "{label}" in written
+    assert "<strong>Badge</strong>" in written
 
 
 def test_a_fragment_with_a_key_imports_fragment() -> None:
@@ -601,33 +702,42 @@ def test_a_switch_between_texts_is_an_expression(
     assert f'<p>{{({condition}) ? "Matched" : "Other"}}</p>' in written
 
 
-def test_a_comparison_cant_take_its_operation_from_a_prop() -> None:
-    with pytest.raises(CodeError) as raised:
-        code(
-            [
-                node("input", "component-input"),
-                node("tested", "compare"),
-                node("p", "element", values={"tag": "p"}, exposed=["hidden"]),
-                node("output", "component-output"),
-            ],
-            [
-                wire("w1", "input.p1", "tested.op"),
-                wire("w2", "tested.result", "p.hidden"),
-                wire("w3", "p.element", "output.render"),
-            ],
-            [
-                prop(
-                    "p1",
-                    "chosen",
-                    {"kind": "choice", "options": ["Equal"]},
-                    default="Equal",
-                )
-            ],
-        )
-
-    assert raised.value.errors == [
-        "Compare: Compare can't take its comparison from a prop in code yet"
-    ]
+@pytest.mark.parametrize("kind", ["number", "boolean", "date"])
+def test_a_comparison_can_take_its_operation_from_a_prop(kind: str) -> None:
+    options = ["Equal", "Not equal"] if kind == "boolean" else ["Equal", "Less"]
+    written = code(
+        [
+            node("input", "component-input"),
+            node("tested", "compare"),
+            node("p", "element", values={"tag": "p"}, exposed=["hidden"]),
+            node("output", "component-output"),
+        ],
+        [
+            wire("op", "input.operation", "tested.op"),
+            wire("left", "input.left", "tested.a"),
+            wire("right", "input.right", "tested.b"),
+            wire("result", "tested.result", "p.hidden"),
+            wire("render", "p.element", "output.render"),
+        ],
+        [
+            prop(
+                "operation",
+                "operation",
+                {"kind": "choice", "options": list(options)},
+                default="Equal",
+            ),
+            prop("left", "left", {"kind": kind}),
+            prop("right", "right", {"kind": kind}),
+        ],
+    )
+    assert '(operation ?? "Equal"), ' in written
+    assert "(a ?? null) === (b ?? null)" in written
+    assert ('op === "Less" ? (a != null && b != null && a < b)' in written) == (
+        kind != "boolean"
+    )
+    assert ("const a = instant(left), b = instant(right)" in written) == (
+        kind == "date"
+    )
 
 
 def test_boolean_math_exports_the_wired_operation_and_b_even_when_preview_uses_not() -> (
@@ -1044,3 +1154,95 @@ def test_code_exports_an_inactive_timestamp_for_a_wired_date_source() -> None:
 
     assert '(source ?? "From text"), "2026-11-09", (stamp ?? 0)' in written
     assert 'mode === "ISO"' in written
+
+
+def test_date_difference_applies_a_negative_sign_only_to_nonzero_calendar_counts() -> (
+    None
+):
+    written = code(
+        [
+            node("input", "component-input"),
+            node("diff", "date-difference", values={"unit": "Years"}),
+            node("format", "format-number"),
+            node("display", "element"),
+            node("output", "component-output"),
+        ],
+        [
+            wire("from", "input.start", "diff.from"),
+            wire("to", "input.end", "diff.to"),
+            wire("number", "diff.value", "format.number"),
+            wire("text", "format.text", "display.text"),
+            wire("render", "display.element", "output.render"),
+        ],
+        [
+            prop("start", "start", {"kind": "date"}, default="2024-02-29"),
+            prop("end", "end", {"kind": "date"}, default="2024-01-31"),
+        ],
+    )
+    assert "end < start && count > 0 ? -count : count" in written
+
+
+def test_for_each_binds_fields_and_keeps_keys_in_preview_and_export() -> None:
+    card = uuid4()
+    types = with_components(
+        NODE_TYPES,
+        [
+            (
+                card,
+                "PlanCard",
+                {
+                    "props": [prop("title", "title", TEXT, default="Untitled")],
+                    "nodes": [
+                        node("input", "component-input"),
+                        node("heading", "element", values={"tag": "p"}),
+                        node("render", "component-output"),
+                    ],
+                    "wires": [
+                        wire("title", "input.title", "heading.text"),
+                        wire("render", "heading.element", "render.render"),
+                    ],
+                },
+            )
+        ],
+        uuid4(),
+    )
+    stored: dict[str, JsonValue] = {
+        "nodes": [
+            node("input", "component-input"),
+            node("parse", "json", properties={"op": "Parse array"}),
+            node(
+                "loop",
+                "for-each",
+                properties={
+                    "component": component_type(card),
+                    "bindings": {"title": "field:name"},
+                    "key_field": "id",
+                },
+            ),
+            node("render", "component-output"),
+        ],
+        "props": [
+            prop(
+                "source",
+                "source",
+                TEXT,
+                default='[{"id":"pro","name":"Pro"},{"id":"team","name":"Team"}]',
+            )
+        ],
+        "wires": [
+            wire("text", "input.source", "parse.text"),
+            wire("list", "parse.list", "loop.list"),
+            wire("render", "loop.element", "render.render"),
+        ],
+    }
+    graph = Graph.model_validate(stored)
+    rendered = evaluate(graph, types).nodes["render"].inputs["render"]
+    assert isinstance(rendered, Element)
+    assert rendered.children == (
+        Element("", key="key:pro", children=(Element("p", children=("Pro",)),)),
+        Element("", key="key:team", children=(Element("p", children=("Team",)),)),
+    )
+    written = generate(graph, types, "Plans").code
+    assert "list.map((item, index)" in written
+    assert "<Fragment key={key}>" in written
+    assert 'item["name"]' in written

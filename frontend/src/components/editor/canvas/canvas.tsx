@@ -47,7 +47,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { WIRE_COLOR } from "./accepts";
+import { socketColor } from "./accepts";
 import { AddNodeMenu, type Choice } from "./add-node-menu";
 import { useBoxSelection } from "./box-selection";
 import {
@@ -64,6 +64,7 @@ import { dissolveNodes } from "./dissolve";
 import {
   addNode,
   connect,
+  crossesRepeatZone,
   disconnect,
   disconnectNodes,
   duplicateNodes,
@@ -71,9 +72,15 @@ import {
   groupDrop,
   moveNodes,
   newNode,
+  newRepeatZone,
+  placeInZones,
   pruneDisconnectedRows,
+  REPEAT_INPUT,
+  REPEAT_OUTPUT,
   readGraph,
   removeNodes,
+  repeatBounds,
+  repeatZones,
   type SocketType,
   setNodeWidth,
   toggleCollapsed,
@@ -183,12 +190,7 @@ function ConnectionLine({
     targetPosition: toPosition,
   });
   return (
-    <path
-      d={path}
-      fill="none"
-      stroke={WIRE_COLOR[type?.kind ?? "any"]}
-      strokeWidth={1.5}
-    />
+    <path d={path} fill="none" stroke={socketColor(type)} strokeWidth={1.5} />
   );
 }
 
@@ -738,7 +740,7 @@ function Flow({
           y: event.clientY,
         });
         const { positions } = placementAt(placement, position, event.ctrlKey);
-        edit(() => moveNodes(placement.graph, positions));
+        edit(() => placeInZones(placement.graph, positions));
         selectNext.current = placement.nodes;
       } else {
         selectNext.current = placement.before;
@@ -942,7 +944,7 @@ function Flow({
             }
           : {}),
         style: {
-          stroke: red ? "var(--error)" : WIRE_COLOR[out.kind ?? "any"],
+          stroke: red ? "var(--error)" : socketColor(out),
           strokeWidth: selected ? 2.5 : 1.5,
           ...(replaced ? { strokeDasharray: "5 4", opacity: 0.6 } : {}),
         },
@@ -1080,7 +1082,7 @@ function Flow({
       if (drop) {
         setSelectedWires(new Set());
         const { positions } = placementAt(pending, position, snap);
-        edit(() => moveNodes(pending.graph, positions));
+        edit(() => placeInZones(pending.graph, positions));
         setPlacement(undefined);
         return;
       }
@@ -1253,9 +1255,17 @@ function Flow({
     const position = pointer.current
       ? flow.screenToFlowPosition(pointer.current)
       : adding.at;
-    const node = newNode(nodeType.type, position);
+    const pair =
+      nodeType.type === REPEAT_INPUT
+        ? newRepeatZone({ x: position.x - 390, y: position.y - 40 })
+        : undefined;
+    const node = pair?.[0] ?? newNode(nodeType.type, position);
     const from = adding.from;
-    const added = addNode(latest(), node);
+    const current = latest();
+    const added = pair
+      ? { ...current, nodes: [...current.nodes, ...pair] }
+      : placeInZones(addNode(current, node), new Map([[node.id, position]]));
+    const placing = new Set(pair?.map((node) => node.id) ?? [node.id]);
     const next =
       from && input
         ? connect(
@@ -1268,13 +1278,13 @@ function Flow({
         : added;
     setPlacement({
       graph: next,
-      nodes: new Set([node.id]),
+      nodes: placing,
       anchor: position,
       position,
-      centered: node.id,
+      ...(pair ? {} : { centered: node.id }),
       before: new Set(selected),
     });
-    selectNext.current = new Set([node.id]);
+    selectNext.current = placing;
     setAdding(undefined);
     setMenu(undefined);
   }
@@ -1291,8 +1301,21 @@ function Flow({
   );
   const selected = nodes.filter((node) => node.selected).map((node) => node.id);
   const addableTypes = [...nodeTypes.values()].filter(
-    (nodeType) => !isComponentNode(nodeType.type),
+    (nodeType) =>
+      !isComponentNode(nodeType.type) &&
+      nodeType.type !== REPEAT_OUTPUT &&
+      nodeType.type !== "for-each",
   );
+  const positionsOnCanvas = new Map(
+    nodes.map((node) => [node.id, node.position]),
+  );
+  const visibleZones = repeatZones(graph.nodes).map(({ entry, exit }) => ({
+    id: entry.id,
+    bounds: repeatBounds(
+      { ...entry, position: positionsOnCanvas.get(entry.id) ?? entry.position },
+      { ...exit, position: positionsOnCanvas.get(exit.id) ?? exit.position },
+    ),
+  }));
 
   function menuItems(open: Menu) {
     switch (open.kind) {
@@ -1493,10 +1516,15 @@ function Flow({
           onConnect={onConnect}
           onConnectStart={onConnectStart}
           connectionMode={ConnectionMode.Loose}
-          isValidConnection={(connection) =>
-            !wireDrag.current.cancelled &&
-            Boolean(connectionEnds(connection, wireDrag.current.picked))
-          }
+          isValidConnection={(connection) => {
+            const ends = connectionEnds(connection, wireDrag.current.picked);
+            return (
+              !wireDrag.current.cancelled &&
+              Boolean(
+                ends && !crossesRepeatZone(graph, ends.from.node, ends.to.node),
+              )
+            );
+          }}
           onConnectEnd={onConnectEnd}
           connectionLineComponent={ConnectionLine}
           // A wire into a socket that just appeared draws once React Flow has measured the socket
@@ -1511,7 +1539,7 @@ function Flow({
           onNodeDrag={dragSnap.move}
           onNodeDragStop={(event, _, moved) => {
             const positions = dragSnap.finish(event, moved);
-            edit((current) => moveNodes(current, positions));
+            edit((current) => placeInZones(current, positions));
           }}
           onDelete={({ nodes: removed, edges: cut }) =>
             edit((current) =>
@@ -1559,6 +1587,27 @@ function Flow({
           // The canvas handles Delete and Backspace separately so Backspace can dissolve.
           deleteKeyCode={null}
         >
+          {visibleZones.length > 0 && (
+            <ViewportPortal>
+              {visibleZones.map(({ id, bounds }) => (
+                <div
+                  key={id}
+                  data-repeat-zone={id}
+                  className="pointer-events-none absolute -z-10 rounded-xl border border-amber-400/30 bg-amber-400/5"
+                  style={{
+                    left: bounds.left,
+                    top: bounds.top,
+                    width: bounds.right - bounds.left,
+                    height: bounds.bottom - bounds.top,
+                  }}
+                >
+                  <span className="absolute top-3 left-4 text-amber-200/80 text-xs">
+                    Repeat Zone
+                  </span>
+                </div>
+              ))}
+            </ViewportPortal>
+          )}
           <Background
             variant={BackgroundVariant.Dots}
             gap={GRID_GAP}
@@ -1610,7 +1659,7 @@ function Flow({
                     })[0]
                   }
                   fill="none"
-                  stroke={WIRE_COLOR[adding.from.type.kind ?? "any"]}
+                  stroke={socketColor(adding.from.type)}
                   strokeWidth={1.5}
                   strokeDasharray="5 4"
                 />

@@ -10,9 +10,9 @@ import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { GroupSocket } from "@/api/types";
 import { cn } from "@/lib/utils";
-import { groupItemLabel, WIRE_COLOR } from "./accepts";
+import { groupItemLabel, socketColor } from "./accepts";
 import { useCanvas } from "./context";
-import { TextField } from "./fields";
+import { ChoiceField, NumberField, TextField, Toggle } from "./fields";
 import {
   addRow,
   type GraphNode,
@@ -69,7 +69,7 @@ export function GroupSockets({
     if (rowOrder) updateNodeInternals(node.id);
   }, [node.id, rowOrder, updateNodeInternals]);
   const connecting = useConnection((connection) => connection.inProgress);
-  const color = WIRE_COLOR[group.type.kind ?? "any"];
+  const color = socketColor(group.type);
 
   function startDrag(event: React.PointerEvent<HTMLElement>, row: string) {
     if (renaming && document.activeElement instanceof HTMLElement)
@@ -113,7 +113,19 @@ export function GroupSockets({
           title="Add input"
           className="nodrag nopan flex size-5 items-center justify-center rounded text-subtle-foreground hover:bg-accent hover:text-foreground"
           onClick={() =>
-            canvas.edit((graph) => insertGroupRow(graph, node.id, group.id))
+            canvas.edit((graph) => {
+              const row = crypto.randomUUID();
+              const next = insertGroupRow(
+                graph,
+                node.id,
+                group.id,
+                undefined,
+                row,
+              );
+              return node.type === "list" && group.type.kind === "boolean"
+                ? setValue(next, node.id, `${group.id}/${row}`, false)
+                : next;
+            })
           }
         >
           <Plus className="size-3" />
@@ -147,7 +159,58 @@ export function GroupSockets({
             {rows.map((row, index) => {
               const socket = `${group.id}/${row}`;
               const label = labelFor(row, index);
-              const typed = group.type.kind === "text" && !wired.has(socket);
+              const value = node.values[socket];
+              const set = (value: unknown) =>
+                canvas.edit(
+                  (graph) => setValue(graph, node.id, socket, value),
+                  `value:${node.id}:${socket}`,
+                );
+              const kind = group.type.kind;
+              let field: React.ReactNode;
+              if (
+                !wired.has(socket) &&
+                (kind === "text" || node.type === "list")
+              ) {
+                if (kind === "number") {
+                  field = (
+                    <NumberField
+                      label={label}
+                      value={typeof value === "number" ? value : null}
+                      onChange={set}
+                    />
+                  );
+                } else if (kind === "boolean") {
+                  field = (
+                    <Toggle
+                      label={label}
+                      value={value === true}
+                      onChange={set}
+                    />
+                  );
+                } else if (group.type.kind === "choice") {
+                  field = (
+                    <ChoiceField
+                      label={label}
+                      value={typeof value === "string" ? value : ""}
+                      options={group.type.options}
+                      onChange={set}
+                      showLabel
+                    />
+                  );
+                } else if (
+                  kind === "text" ||
+                  kind === "date" ||
+                  (kind === "any" && node.type === "list")
+                ) {
+                  field = (
+                    <TextField
+                      label={label}
+                      value={typeof value === "string" ? value : ""}
+                      onChange={set}
+                    />
+                  );
+                }
+              }
               return (
                 <li
                   key={row}
@@ -229,17 +292,8 @@ export function GroupSockets({
                       }
                       onDone={() => setRenaming(undefined)}
                     />
-                  ) : typed ? (
-                    <TextField
-                      label={label}
-                      value={localText(socket)}
-                      onChange={(value) =>
-                        canvas.edit(
-                          (graph) => setValue(graph, node.id, socket, value),
-                          `value:${node.id}:${socket}`,
-                        )
-                      }
-                    />
+                  ) : field ? (
+                    field
                   ) : (
                     <button
                       type="button"

@@ -290,6 +290,18 @@ def test_compono_node_types_say_where_they_belong(
         ("date-math", "Date", False),
         ("format-date", "Date", False),
         ("date-difference", "Date", False),
+        ("list", "Lists", False),
+        ("range", "Lists", False),
+        ("list-length", "Lists", False),
+        ("get-item", "Lists", False),
+        ("slice-list", "Lists", False),
+        ("concat-lists", "Lists", False),
+        ("map", "Lists", False),
+        ("filter", "Lists", False),
+        ("sort", "Lists", False),
+        ("for-each", "Lists", False),
+        ("repeat-input", "Lists", False),
+        ("repeat-output", "Lists", False),
     ]
     assert [(each.id, each.on_node) for each in listed["number"].properties] == [
         ("subtype", False),

@@ -51,6 +51,24 @@ test("an old option stays visible until a supported option replaces it", async (
   expect(change).toHaveBeenCalledWith("new");
 });
 
+test("the element's default role is distinct from the explicit none role", async () => {
+  const change = vi.fn();
+  render(
+    <ChoiceField
+      label="Role"
+      value=""
+      options={["", "none", "status"]}
+      menu={choiceMenuOf("element", "role")}
+      onChange={change}
+    />,
+  );
+  const field = screen.getByRole("combobox", { name: "Role" });
+  expect(field).toHaveTextContent("Default (from tag)");
+  fireEvent.keyDown(field, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "none" }));
+  expect(change).toHaveBeenCalledWith("none");
+});
+
 test("tag choices are grouped and can be searched and selected from the keyboard", async () => {
   const change = vi.fn();
   render(

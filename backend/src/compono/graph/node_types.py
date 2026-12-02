@@ -13,6 +13,7 @@ from compono.graph.sockets import SocketType
 from compono.graph.values import Element, Value, from_json
 
 COMPONENT_TYPE_PREFIX: Final = "component:"
+MAX_ITERATIONS: Final = 1_000
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class Sockets:
     outputs: tuple[Output, ...] = ()
     # Inputs retained for other operations but unused in the current preview.
     inactive_inputs: tuple[Input, ...] = ()
+    inactive_groups: tuple[Group, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,8 @@ class SocketsContext:
     # The values brought by incoming wires, by input, before checking their types
     wired_values: Mapping[str, Value] = field(default_factory=dict)
     fields: Sequence[ObjectField] = ()
+    prop_values: Mapping[str, Value] | None = None
+    exposed: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,20 @@ class EvaluateContext:
     input_sockets: tuple[Input, ...] = ()
     # Values supplied by an instance of this component.
     prop_values: Mapping[str, Value] | None = None
+    node_types: Mapping[str, NodeType] = field(default_factory=dict)
+    iterations: Iterations = field(default_factory=lambda: Iterations())
+
+
+@dataclass
+class Iterations:
+    """The render budget shared by a graph and the components it calls."""
+
+    remaining: int = MAX_ITERATIONS
+
+    def consume(self, count: int) -> None:
+        if count > self.remaining:
+            raise NodeError(f"A render can use up to {MAX_ITERATIONS} loop items")
+        self.remaining -= count
 
 
 @dataclass(frozen=True)
@@ -141,6 +159,8 @@ class Jsx:
     # By HTML attribute name, like class and tabindex
     attributes: tuple[tuple[str, Code], ...] = ()
     children: tuple[Code, ...] = ()
+    # Attributes whose applicability depends on the runtime HTML tag.
+    tag_attributes: tuple[tuple[str, str, Code], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -168,7 +188,14 @@ class CodeContext:
     outputs: Sequence[Output] = ()
     # Resolves a preview-inactive input if a runtime operation can use it.
     inactive_input: Callable[[str], Code] | None = None
+    inactive_group: Callable[[str], tuple[Code, ...]] | None = None
     input_sockets: tuple[Input, ...] = ()
+    input_values: Mapping[str, Value] = field(default_factory=dict)
+    node_types: Mapping[str, NodeType] = field(default_factory=dict)
+    render_iteration: (
+        Callable[[str, Mapping[str, Code], Mapping[str, Value], Js], tuple[str, str]]
+        | None
+    ) = None
 
 
 def object_key(name: str) -> str:
@@ -289,6 +316,7 @@ class NodeType:
     # Inputs that can accept an optional Choice with no selection yet.
     accepts_unselected_choices: tuple[str, ...] = ()
     component_graph: Graph | None = None
+    code_always: bool = False
 
 
 def text(value: Value) -> str:

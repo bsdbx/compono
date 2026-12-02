@@ -13,6 +13,7 @@ import {
   groupDrop,
   groupPropertyId,
   OBJECT_FIELD_SOCKET,
+  REPEAT_OUTPUT,
   type SocketType,
 } from "./graph";
 import type { NodeMatch } from "./node-find";
@@ -107,9 +108,21 @@ export function defaultInputsOf(canvas: Known, node: GraphNode): InputSocket[] {
     ];
   }
   const properties = canvas.nodeTypes.get(node.type)?.properties ?? [];
-  return socketsOf(canvas, node.id, node.type).inputs.filter(
+  const inputs = socketsOf(canvas, node.id, node.type).inputs.filter(
     (input) => !properties.some((property) => property.id === input.id),
   );
+  if (node.type === REPEAT_OUTPUT)
+    return [
+      ...inputs,
+      {
+        id: OBJECT_FIELD_SOCKET,
+        label: "Add variable",
+        type: { kind: "any" },
+        default: null,
+        wire_only: true,
+      },
+    ];
+  return inputs;
 }
 
 /** A node's visible inputs, followed by its exposed properties. */
