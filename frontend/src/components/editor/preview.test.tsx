@@ -89,6 +89,17 @@ test("an element renders as HTML, with its texts and attributes escaped", () => 
   expect(toHtml(null)).toBe("");
 });
 
+test("a textarea and preformatted text keep their leading line breaks in the preview", () => {
+  const html = toHtml([
+    { tag: "textarea", children: ["\nMonday\nTuesday"] },
+    { tag: "pre", children: ["\nFirst line"] },
+  ]);
+  const preview = document.createElement("div");
+  preview.innerHTML = html;
+  expect(preview.querySelector("textarea")?.value).toBe("\nMonday\nTuesday");
+  expect(preview.querySelector("pre")?.textContent).toBe("\nFirst line");
+});
+
 test("a rendered component shows in a sandboxed frame even with unrelated wire errors", async () => {
   answer.wires = { unrelated: "Object can't go into Number" };
   answer.rendered = {

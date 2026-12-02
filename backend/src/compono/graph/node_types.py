@@ -8,8 +8,9 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from compono.graph.interaction import Runtime
 from compono.graph.model import Graph, ObjectField, Prop
-from compono.graph.sockets import SocketType
+from compono.graph.sockets import SocketType, StateKind
 from compono.graph.values import Element, Value, from_json
 
 COMPONENT_TYPE_PREFIX: Final = "component:"
@@ -50,6 +51,7 @@ class Group:
     before: str | None = None
     # A numbered label such as Item. Other groups use the socket type for their row labels.
     item_label: str | None = None
+    allow_stale_value: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,9 @@ class EvaluateContext:
     prop_values: Mapping[str, Value] | None = None
     node_types: Mapping[str, NodeType] = field(default_factory=dict)
     iterations: Iterations = field(default_factory=lambda: Iterations())
+    runtime: Runtime = field(default_factory=Runtime)
+    node_id: str = ""
+    wired_inputs: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -159,8 +164,9 @@ class Jsx:
     # By HTML attribute name, like class and tabindex
     attributes: tuple[tuple[str, Code], ...] = ()
     children: tuple[Code, ...] = ()
-    # Attributes whose applicability depends on the runtime HTML tag.
-    tag_attributes: tuple[tuple[str, str, Code], ...] = ()
+    # Attributes and children whose applicability depends on the runtime tag.
+    tag_attributes: tuple[tuple[tuple[str, ...], str, Code], ...] = ()
+    childless_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -196,6 +202,8 @@ class CodeContext:
         Callable[[str, Mapping[str, Code], Mapping[str, Value], Js], tuple[str, str]]
         | None
     ) = None
+    state_code: Callable[[StateKind, Code], tuple[Js, Js]] | None = None
+    wired_inputs: frozenset[str] = frozenset()
 
 
 def object_key(name: str) -> str:

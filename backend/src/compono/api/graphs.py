@@ -16,6 +16,7 @@ from compono.api.teams import NOT_SIGNED_IN, answers
 from compono.api.text import NO_NUL
 from compono.code import CodeError, component_name, generate
 from compono.graph.evaluate import evaluate
+from compono.graph.interaction import Runtime, StateValue
 from compono.graph.library import component_type, with_components
 from compono.graph.model import Graph
 from compono.graph.node_types import NodeError, NodeType, Sockets, SocketsContext
@@ -205,11 +206,16 @@ class Evaluated(BaseModel):
     milliseconds: float
 
 
+class PreviewGraph(Graph):
+    # Live values are used only for this evaluation. Component content still stores Graph.
+    preview_state: dict[str, StateValue] = Field(default_factory=dict, max_length=2_000)
+
+
 @router.post("/api/evaluate", responses=answers(NOT_SIGNED_IN))
-def evaluate_graph(graph: Graph, _: SignedIn, types: NodeTypes) -> Evaluated:
+def evaluate_graph(graph: PreviewGraph, _: SignedIn, types: NodeTypes) -> Evaluated:
     """Evaluates a graph: every node's sockets and values, and the wires it refuses."""
     started = time.perf_counter()
-    evaluation = evaluate(graph, types)
+    evaluation = evaluate(graph, types, runtime=Runtime(graph.preview_state))
     path = render_path(graph, evaluation.wires, evaluation.inactive_wires)
     milliseconds = (time.perf_counter() - started) * 1000
     rendered = (
@@ -238,7 +244,7 @@ def evaluate_graph(graph: Graph, _: SignedIn, types: NodeTypes) -> Evaluated:
 
 @router.post(f"{COMPONENT}/evaluate")
 def evaluate_component_graph(
-    graph: Graph, account: SignedIn, types: ProjectNodeTypes
+    graph: PreviewGraph, account: SignedIn, types: ProjectNodeTypes
 ) -> Evaluated:
     return evaluate_graph(graph, account, types)
 

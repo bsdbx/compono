@@ -116,7 +116,14 @@ def _evaluate(context: EvaluateContext) -> Mapping[str, Value]:
         used.add(key)
         passed = _bound_values(defaults, rules, item, index)
         try:
-            child = target.evaluate(replace(context, inputs=passed)).get("element")
+            child = target.evaluate(
+                replace(
+                    context,
+                    inputs=passed,
+                    runtime=context.runtime.at(context.node_id),
+                    node_id=key,
+                )
+            ).get("element")
         except NodeError as error:
             raise NodeError(f"Item {index + 1}: {error}") from error
         if isinstance(child, Element):

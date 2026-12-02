@@ -10,6 +10,11 @@ export type AnyType = {
   allowed_kinds?: Array<string> | null;
 };
 
+export type StateValue = string | number | boolean | null;
+export type StateKind = "boolean" | "text" | "number" | "integer";
+export type StateType = { kind?: "state"; value_kind?: StateKind | null };
+export type ActionType = { kind?: "action" };
+
 export type BooleanType = {
   kind?: "boolean";
 };
@@ -388,6 +393,8 @@ export type SocketTypeInput =
   | DateType
   | ElementType
   | SlotType
+  | StateType
+  | ActionType
   | NothingType
   | AnyType;
 
@@ -401,6 +408,8 @@ export type SocketTypeOutput =
   | DateType
   | ElementType
   | SlotType
+  | StateType
+  | ActionType
   | NothingType
   | AnyType;
 

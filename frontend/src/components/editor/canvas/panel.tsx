@@ -15,6 +15,7 @@ import { type ChoiceMenu, choiceMenuOf } from "./choice-menus";
 import { defaultInputsOf, socketsOf, useCanvas, wiredChoices } from "./context";
 import { ChoiceField, NumberField, TextField, Toggle } from "./fields";
 import {
+  addMatchCase,
   addProp,
   addRepeatVariable,
   changeProp,
@@ -60,6 +61,22 @@ const FIELD_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
       href: "Link destination",
       src: "Image URL",
       alt: "Image description",
+      for: "Field ID",
+      name: "Shared disclosure group",
+      "aria-label": "Describe the control",
+      "aria-labelledby": "Label element ID",
+      "aria-describedby": "Description element ID",
+      "aria-controls": "Controlled element ID",
+    },
+    "svg-element": {
+      key: "React key",
+      class: "Tailwind classes",
+      d: "M5 12h14",
+      points: "3,3 12,21 21,3",
+      fill: "currentColor or none",
+      stroke: "currentColor or none",
+      transform: "rotate(45 12 12)",
+      "aria-label": "Describe the icon",
     },
     fragment: { key: "React key" },
     text: { value: "Hello" },
@@ -103,6 +120,8 @@ const KINDS: Readonly<Record<string, string>> = {
   slot: "Slot",
   nothing: "Nothing",
   any: "Any",
+  state: "State",
+  action: "Action",
 };
 
 /** The kinds of prop a component can take, each as it starts. */
@@ -112,6 +131,8 @@ const PROP_TYPES: Readonly<Record<string, SocketType>> = {
   boolean: { kind: "boolean" },
   choice: { kind: "choice", options: [] },
   date: { kind: "date" },
+  element: { kind: "element" },
+  action: { kind: "action" },
   object: { kind: "object", fields: {} },
   list: { kind: "list", item: { kind: "any" } },
 };
@@ -735,32 +756,34 @@ function PropDetails({ prop }: { prop: Prop }) {
           onChange={(required) => change("required", { required })}
         />
       </Row>
-      <Row label="Default">
-        {type.kind === "list" || type.kind === "object" ? (
-          <StructuredDefault
-            key={JSON.stringify(type)}
-            type={type}
-            value={prop.default}
-            onChange={(value) => change("default", { default: value })}
-          />
-        ) : (
-          <PanelField
-            label="Default"
-            type={
-              type.kind === "choice"
-                ? { ...type, options: ["", ...type.options] }
-                : type
-            }
-            value={prop.default}
-            placeholder="Unset"
-            onChange={(value) =>
-              change("default", {
-                default: value === "" ? null : (value ?? null),
-              })
-            }
-          />
-        )}
-      </Row>
+      {type.kind !== "element" && type.kind !== "action" ? (
+        <Row label="Default">
+          {type.kind === "list" || type.kind === "object" ? (
+            <StructuredDefault
+              key={JSON.stringify(type)}
+              type={type}
+              value={prop.default}
+              onChange={(value) => change("default", { default: value })}
+            />
+          ) : (
+            <PanelField
+              label="Default"
+              type={
+                type.kind === "choice"
+                  ? { ...type, options: ["", ...type.options] }
+                  : type
+              }
+              value={prop.default}
+              placeholder="Unset"
+              onChange={(value) =>
+                change("default", {
+                  default: value === "" ? null : (value ?? null),
+                })
+              }
+            />
+          )}
+        </Row>
+      ) : null}
       <Row label="Description">
         <TextField
           label="Description"
@@ -921,6 +944,7 @@ function ObjectFields({
   const canvas = useCanvas();
   const entries = node.fields ?? [];
   const repeat = node.type === REPEAT_INPUT;
+  const match = node.type === "match";
   const sockets = canvas.evaluated.get(node.id)?.sockets.inputs;
   const fields = entries.map((field): PropertyRow => {
     const type =
@@ -937,7 +961,11 @@ function ObjectFields({
       id: field.id,
       label: field.name,
       menu: `object-field:${field.id}`,
-      renameLabel: repeat ? "Variable name" : "Field name",
+      renameLabel: repeat
+        ? "Variable name"
+        : match
+          ? "Case name"
+          : "Field name",
       validateName: (name) =>
         Boolean(name.trim()) &&
         !entries.some(
@@ -947,7 +975,7 @@ function ObjectFields({
         canvas.edit((graph) =>
           renameObjectField(graph, node.id, field.id, name),
         ),
-      field: (
+      field: match ? undefined : (
         <span className="block truncate text-right text-subtle-foreground text-xs">
           {typeName}
         </span>
@@ -958,7 +986,13 @@ function ObjectFields({
     <PropertyList
       fields={fields}
       activeMenu={menuOn}
-      label={repeat ? "Repeat variable order" : "Object field order"}
+      label={
+        repeat
+          ? "Repeat variable order"
+          : match
+            ? "Case order"
+            : "Object field order"
+      }
       onPlace={(row, before) =>
         canvas.edit((graph) => placeObjectField(graph, node.id, row, before))
       }
@@ -1457,6 +1491,25 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
             <ObjectFields key={id} node={node} menuOn={menu?.on} />
           </section>
         )}
+        {node.type === "match" &&
+          socketsOf(canvas, id, node.type).inputs.find(
+            (input) => input.id === "value",
+          )?.type.kind !== "choice" && (
+            <section aria-label="Match cases" className="px-3.5 pt-3.5 pb-3">
+              <ObjectFields key={id} node={node} menuOn={menu?.on} />
+              <button
+                type="button"
+                className={cn(
+                  ROW_STYLE,
+                  "mt-1 w-full gap-2 text-left text-muted-foreground text-sm hover:bg-highlight hover:text-foreground",
+                )}
+                onClick={() => canvas.edit((graph) => addMatchCase(graph, id))}
+              >
+                <Plus aria-hidden className="size-3.5 shrink-0" />
+                Add case
+              </button>
+            </section>
+          )}
         {node.type === "for-each" && <LoopSettings node={node} />}
         {variables && (
           <RepeatVariables

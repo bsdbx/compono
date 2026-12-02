@@ -8,7 +8,9 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from compono.graph.interaction import Action, Emit, StateCell, Update
 from compono.graph.sockets import (
+    ActionType,
     AnyType,
     BooleanType,
     ChoiceType,
@@ -20,6 +22,7 @@ from compono.graph.sockets import (
     ObjectType,
     SlotType,
     SocketType,
+    StateType,
     TextType,
     common_type,
     name_of,
@@ -31,6 +34,8 @@ JS_WHITESPACE: Final = (
     "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 )
 
+type AttributeValue = str | int | float | bool
+
 
 @dataclass(frozen=True)
 class Element:
@@ -40,10 +45,13 @@ class Element:
     tag: str
     class_name: str = ""
     # By HTML attribute name. True is an attribute that's just there, like hidden
-    attributes: tuple[tuple[str, str | int | bool], ...] = ()
+    attributes: tuple[tuple[str, AttributeValue], ...] = ()
     children: tuple[Element | str, ...] = ()
     # React's key, which tells siblings apart
     key: str = ""
+    interaction: str = ""
+    actions: tuple[tuple[str, Action], ...] = ()
+    controlled: bool = False
 
 
 # Lists use immutable tuples so the same value can safely feed more than one wire.
@@ -55,6 +63,8 @@ type Value = (
     | str
     | datetime
     | Element
+    | StateCell
+    | Action
     | dict[str, Value]
     | tuple[Value, ...]
 )
@@ -82,6 +92,10 @@ def type_of(value: Value) -> SocketType:
             return DateType()
         case Element():
             return ElementType()
+        case StateCell():
+            return StateType(value_kind=value.kind)
+        case Update() | Emit():
+            return ActionType()
         case None:
             return NothingType()
 
@@ -139,7 +153,7 @@ def from_json(json: JsonValue, socket_type: SocketType) -> Value:
                 return _date(json)
         case AnyType():
             return _any(json)
-        case ElementType() | SlotType() | NothingType():
+        case ElementType() | SlotType() | StateType() | ActionType() | NothingType():
             # Made by nodes, never typed in
             pass
 
@@ -196,6 +210,33 @@ def to_json(value: Value) -> JsonValue:
                     child if isinstance(child, str) else to_json(child)
                     for child in value.children
                 ],
+                **({"interaction": value.interaction} if value.interaction else {}),
+                **({"controlled": True} if value.controlled else {}),
+                **(
+                    {
+                        "actions": {
+                            name: to_json(action) for name, action in value.actions
+                        }
+                    }
+                    if value.actions
+                    else {}
+                ),
+            }
+        case StateCell():
+            return {"id": value.id, "type": value.kind, "initial": value.initial}
+        case Update():
+            return {
+                "kind": "update",
+                "state": to_json(value.state),
+                "mode": value.mode,
+                "value": value.value,
+            }
+        case Emit():
+            return {
+                "kind": "emit",
+                "callback": to_json(value.callback),
+                "value": value.value,
+                "useEvent": value.use_event,
             }
         case datetime():
             return value.isoformat()

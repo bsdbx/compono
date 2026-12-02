@@ -510,6 +510,28 @@ test("a Component Input grip reorders props without changing their wires", () =>
   ).toEqual(["p2", "p1"]);
 });
 
+test("an Element prop can be chosen and uses a wire instead of a typed default", async () => {
+  const { edited, unmount } = show(["input"]);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Expand price settings" }),
+  );
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Type" }), {
+    key: "ArrowDown",
+  });
+  fireEvent.click(await screen.findByRole("option", { name: "Element" }));
+  const changed = edited();
+  expect(changed?.props[0]).toMatchObject({
+    type: { kind: "element" },
+    default: null,
+  });
+  unmount();
+  show(["input"], changed);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Expand price settings" }),
+  );
+  expect(screen.queryByText("Default", { exact: true })).toBeNull();
+});
+
 test("a prop's chevron opens its settings", async () => {
   const { edited } = show(["input"]);
 

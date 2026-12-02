@@ -4,10 +4,12 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+from compono.graph.interaction import Runtime
 from compono.graph.model import Graph, Node, Wire
 from compono.graph.node_types import (
     COMPONENT_TYPE_PREFIX,
     EvaluateContext,
+    Group,
     Input,
     Iterations,
     NodeError,
@@ -78,6 +80,7 @@ def evaluate(
     *,
     prop_values: Mapping[str, Value] | None = None,
     iterations: Iterations | None = None,
+    runtime: Runtime | None = None,
 ) -> Evaluation:
     """Evaluates every node of the graph. A wire that can't be used is refused and left out, with the reason."""
     refused: dict[str, str] = {}
@@ -110,6 +113,7 @@ def evaluate(
     inputs: dict[str, Mapping[str, Value]] = {}
     choice_options: dict[str, tuple[str, ...]] = {}
     budget = iterations if iterations is not None else Iterations()
+    runtime = runtime if runtime is not None else Runtime()
     for node_id in order:
         node = nodes[node_id]
         _sockets(
@@ -140,6 +144,7 @@ def evaluate(
                     prop_values,
                     node_types,
                     budget,
+                    runtime,
                 )
             except NodeError as error:
                 node.error = str(error)
@@ -154,6 +159,7 @@ def evaluate(
                 prop_values,
                 node_types,
                 Iterations() if node.node.zone is not None else budget,
+                runtime,
             )
 
     inactive = {
@@ -306,6 +312,7 @@ def _repeat(
     prop_values: Mapping[str, Value] | None,
     node_types: Mapping[str, NodeType],
     budget: Iterations,
+    runtime: Runtime,
 ) -> dict[str, Value]:
     entry_id, exit_id = zone.entry.id, zone.exit.id
     _check_repeat_inputs(entry_id, nodes, incoming, refused)
@@ -353,6 +360,7 @@ def _repeat(
                         prop_values,
                         node_types,
                         budget,
+                        runtime.at(entry_id, str(iteration)),
                     )
 
             _check_repeat_inputs(exit_id, stage_nodes, incoming, stage_refused)
@@ -569,6 +577,7 @@ def _values(
     prop_values: Mapping[str, Value] | None,
     node_types: Mapping[str, NodeType],
     iterations: Iterations,
+    runtime: Runtime,
 ) -> tuple[Mapping[str, Value], Mapping[str, Value]]:
     """The node's outputs and the inputs they came from, or neither if it, or a node before it, has an error."""
     wires = node.wires or {}
@@ -589,19 +598,22 @@ def _values(
         wired = brought(socket.id)
         return socket.local_value(node.node.values) if wired is None else wired
 
-    def row_value(socket: str, socket_type: SocketType) -> Value:
+    def row_value(socket: str, group: Group) -> Value:
         wired = brought(socket)
-        return (
-            from_json(node.node.values.get(socket), socket_type)
-            if wired is None
-            else wired
-        )
+        if wired is not None:
+            return wired
+        try:
+            return from_json(node.node.values.get(socket), group.type)
+        except ValueError:
+            if group.allow_stale_value:
+                return None
+            raise
 
     try:
         inputs = {each.id: value(each) for each in node.sockets.inputs}
         groups = {
             group.id: tuple(
-                row_value(f"{group.id}/{row}", group.type)
+                row_value(f"{group.id}/{row}", group)
                 for row in node.node.groups.get(group.id, [])
             )
             for group in node.sockets.groups
@@ -626,6 +638,9 @@ def _values(
                 prop_values=prop_values,
                 node_types=node_types,
                 iterations=iterations,
+                runtime=runtime,
+                node_id=node.node.id,
+                wired_inputs=frozenset(wires),
             )
         )
     except NodeError as error:

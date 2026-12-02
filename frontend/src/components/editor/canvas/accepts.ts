@@ -34,6 +34,11 @@ export function accepts(into: SocketType, out: SocketType): boolean {
       );
     case "list":
       return out.kind === "list" && accepts(into.item, out.item);
+    case "state":
+      return (
+        out.kind === "state" &&
+        (into.value_kind == null || into.value_kind === out.value_kind)
+      );
     default:
       return into.kind === out.kind;
   }
@@ -48,6 +53,8 @@ const SOCKET_NAMES: Record<Kind, string> = {
   choice: "Choice",
   object: "Object",
   list: "List",
+  state: "State",
+  action: "Action",
   date: "Date",
   element: "Element",
   slot: "Element",
@@ -80,6 +87,8 @@ const SOCKET_COLORS: Record<Exclude<Kind, "list">, string> = {
   slot: "var(--socket-element)",
   nothing: "var(--socket-nothing)",
   any: "var(--socket-any)",
+  state: "var(--socket-state)",
+  action: "var(--socket-action)",
 };
 
 /** List sockets and wires take their color from the item type. */

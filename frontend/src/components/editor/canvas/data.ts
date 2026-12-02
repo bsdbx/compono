@@ -2,7 +2,12 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { use, useEffect, useMemo, useState } from "react";
 import { evaluateGraph, generateCode, listNodeTypes } from "@/api/client";
 import { listNodeTypesOptions } from "@/api/queries";
-import type { Evaluated, GeneratedCode, NodeTypeInfo } from "@/api/types";
+import type {
+  Evaluated,
+  GeneratedCode,
+  NodeTypeInfo,
+  StateValue,
+} from "@/api/types";
 import { ComponentLibraryContext, isComponentNode } from "../component-node";
 import type { Graph } from "./graph";
 
@@ -84,16 +89,23 @@ function useSettled<T>(value: T, delay: number): T {
 }
 
 /** The API's evaluation of the graph, again whenever what it depends on changes. Moving nodes doesn't. */
-export function useEvaluation(graph: Graph | undefined): Evaluated | undefined {
+export function useEvaluation(
+  graph: Graph | undefined,
+  state?: Record<string, StateValue>,
+): Evaluated | undefined {
   const settled = useSettled(graph && meaning(graph), EVALUATE_DELAY);
   const library = useLibrary();
   const path = usesLibrary(settled) ? library.path : undefined;
   const { data } = useQuery({
-    queryKey: ["evaluate", settled, path, path && library.revision],
-    queryFn: async () => {
+    queryKey: ["evaluate", settled, path, path && library.revision, state],
+    queryFn: async ({ signal }) => {
       const { data } = await evaluateGraph({
         path,
-        body: settled as unknown as Graph,
+        body: {
+          ...(settled as unknown as Graph),
+          ...(state ? { preview_state: state } : {}),
+        },
+        signal,
         throwOnError: true,
       });
       return data;
@@ -101,6 +113,7 @@ export function useEvaluation(graph: Graph | undefined): Evaluated | undefined {
     enabled: settled !== undefined,
     placeholderData: keepPreviousData,
     staleTime: Infinity,
+    ...(state ? { gcTime: 0 } : {}),
   });
   return data;
 }
