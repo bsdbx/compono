@@ -75,6 +75,10 @@ const MENUS: Readonly<Record<string, Readonly<Record<string, ChoiceMenu>>>> = {
   case: { op: { search: "Search case modes" } },
   trim: { op: { search: "Search sides" } },
   pad: { op: { search: "Search sides" } },
+  search: { op: { search: "Search operations" } },
+  replace: { mode: { search: "Search modes" } },
+  pattern: { op: { search: "Search operations" } },
+  "format-number": { mode: { search: "Search formats" } },
   number: {
     subtype: { search: "Search subtypes", names: { Number: "Decimal" } },
   },

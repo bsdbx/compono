@@ -13,14 +13,25 @@ from compono.graph.node_types import (
     NodeError,
     NodeType,
     Output,
+    Property,
     Sockets,
+    SocketsContext,
     expression,
+    js_of,
     literal,
     number,
     text,
 )
-from compono.graph.sockets import ChoiceType, NumberType, TextType
+from compono.graph.sockets import (
+    AnyType,
+    BooleanType,
+    ChoiceType,
+    NumberType,
+    TextType,
+)
 from compono.graph.values import JS_WHITESPACE, Value
+from compono.nodes._number_format import FORMAT_NUMBER
+from compono.nodes._patterns import PATTERN, REPLACE
 
 CATEGORY: Final = "Text"
 TEXT: Final = TextType()
@@ -301,4 +312,134 @@ PAD: Final = NodeType(
     code=_pad_code,
 )
 
-NODE_TYPES: Final = (JOIN, TEXT_LENGTH, SLICE, CASE, TRIM, PAD)
+TEXT_LIMIT: Final = 100_000
+REPEAT_COUNT_ERROR: Final = f"Count must be a whole number from 0 to {TEXT_LIMIT}"
+REPEAT_RESULT_ERROR: Final = f"Repeat can produce up to {TEXT_LIMIT} characters"
+
+
+def _repeat(context: EvaluateContext) -> Mapping[str, Value]:
+    source = text(context.inputs["text"])
+    count = number(context.inputs["count"])
+    if count is None:
+        count = 1
+    if not 0 <= count <= TEXT_LIMIT or count % 1:
+        raise NodeError(REPEAT_COUNT_ERROR)
+    if len(source) * count > TEXT_LIMIT:
+        raise NodeError(REPEAT_RESULT_ERROR)
+    return {"text": source * int(count)}
+
+
+def _repeat_code(context: CodeContext) -> Mapping[str, Code]:
+    source = _text_expression(context.inputs["text"])
+    count = js_of(context.inputs["count"])
+    written = (
+        '((value, count) => { value ??= ""; count ??= 1; '
+        f"if (!(count >= 0 && count <= {TEXT_LIMIT}) || count % 1 !== 0) "
+        f"throw new RangeError({literal(REPEAT_COUNT_ERROR)}); "
+        f"if ([...value].length * count > {TEXT_LIMIT}) "
+        f"throw new RangeError({literal(REPEAT_RESULT_ERROR)}); "
+        f"return value.repeat(count); }})({source}, {count})"
+    )
+    return {"text": Js(written, nothing=False)}
+
+
+REPEAT: Final = NodeType(
+    type="repeat",
+    name="Repeat",
+    category=CATEGORY,
+    sockets=lambda _: Sockets(
+        inputs=(
+            Input("text", "Text", TEXT, ""),
+            Input(
+                "count",
+                "Count",
+                NumberType(integer=True, minimum=0, maximum=TEXT_LIMIT),
+                1,
+            ),
+        ),
+        outputs=(Output("text", "Text", TEXT),),
+    ),
+    evaluate=_repeat,
+    code=_repeat_code,
+)
+
+SEARCH_MODES: Final = ChoiceType(
+    options=("Includes", "Starts with", "Ends with", "Index of")
+)
+INDEX: Final = Output("result", "Index", NumberType(integer=True, minimum=-1))
+FOUND: Final = Output("result", "Found", BooleanType())
+SEARCH_INPUTS: Final = (
+    Input("text", "Text", TEXT, ""),
+    Input("search", "Search", TEXT, ""),
+)
+
+
+def _search_sockets(context: SocketsContext) -> Sockets:
+    mode = context.wired_values.get("op", context.properties.get("op"))
+    selector = context.wired.get("op")
+    output = INDEX if mode == "Index of" else FOUND
+    if isinstance(selector, AnyType) or (
+        isinstance(selector, ChoiceType)
+        and any(
+            (option == "Index of") != (output == INDEX)
+            for option in (*selector.options, context.properties.get("op"))
+        )
+    ):
+        output = Output("result", "Result", AnyType())
+    return Sockets(inputs=SEARCH_INPUTS, outputs=(output,))
+
+
+def _search(context: EvaluateContext) -> Mapping[str, Value]:
+    source = text(context.inputs["text"])
+    needle = text(context.inputs["search"])
+    match context.properties["op"]:
+        case "Index of":
+            return {"result": source.find(needle)}
+        case "Starts with":
+            return {"result": source.startswith(needle)}
+        case "Ends with":
+            return {"result": source.endswith(needle)}
+        case _:
+            return {"result": needle in source}
+
+
+def _search_code(context: CodeContext) -> Mapping[str, Code]:
+    source = _text_expression(context.inputs["text"])
+    needle = _text_expression(context.inputs["search"])
+    mode = js_of(context.properties["op"])
+    written = (
+        '((value, search, mode) => { value ??= ""; search ??= ""; '
+        'if (mode === "Starts with") return value.startsWith(search); '
+        'if (mode === "Ends with") return value.endsWith(search); '
+        'if (mode !== "Index of") return value.includes(search); '
+        "const index = value.indexOf(search); "
+        "return index === -1 ? -1 : [...value.slice(0, index)].length; "
+        f"}})({source}, {needle}, {mode})"
+    )
+    return {"result": Js(written, nothing=False)}
+
+
+SEARCH: Final = NodeType(
+    type="search",
+    name="Search",
+    category=CATEGORY,
+    sockets=_search_sockets,
+    properties=(Property("op", "Operation", SEARCH_MODES, "Includes"),),
+    evaluate=_search,
+    code=_search_code,
+)
+
+
+NODE_TYPES: Final = (
+    JOIN,
+    TEXT_LENGTH,
+    SLICE,
+    CASE,
+    TRIM,
+    PAD,
+    REPEAT,
+    SEARCH,
+    REPLACE,
+    PATTERN,
+    FORMAT_NUMBER,
+)

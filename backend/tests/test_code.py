@@ -982,3 +982,34 @@ def test_pad_exports_wired_inputs_and_their_inline_fallbacks() -> None:
     )
     assert "length - [...value].length" in written
     assert "const characters = [...fill]" in written
+
+
+def test_format_number_exports_currency_even_when_preview_uses_decimal() -> None:
+    written = code(
+        [
+            node("input", "component-input"),
+            node("format", "format-number"),
+            node("heading", "element", values={"tag": "h2"}),
+            node("output", "component-output"),
+        ],
+        [
+            wire("price", "input.price", "format.number"),
+            wire("style", "input.style", "format.mode"),
+            wire("currency", "input.currencyCode", "format.currency"),
+            wire("text", "format.text", "heading.text"),
+            wire("render", "heading.element", "output.render"),
+        ],
+        [
+            prop("price", "price", {"kind": "number"}),
+            prop(
+                "style",
+                "style",
+                {"kind": "choice", "options": ["Decimal", "Currency"]},
+                default="Decimal",
+            ),
+            prop("currencyCode", "currencyCode", TEXT),
+        ],
+    )
+
+    assert '(price ?? 0), (style ?? "Decimal"), (currencyCode ?? "USD")' in written
+    assert 'mode === "Currency"' in written
