@@ -1013,3 +1013,34 @@ def test_format_number_exports_currency_even_when_preview_uses_decimal() -> None
 
     assert '(price ?? 0), (style ?? "Decimal"), (currencyCode ?? "USD")' in written
     assert 'mode === "Currency"' in written
+
+
+def test_code_exports_an_inactive_timestamp_for_a_wired_date_source() -> None:
+    written = code(
+        [
+            node("input", "component-input"),
+            node("date", "date", values={"text": "2026-11-09"}),
+            node("format", "format-date", values={"mode": "ISO"}),
+            node("heading", "element", values={"tag": "h2"}),
+            node("output", "component-output"),
+        ],
+        [
+            wire("source", "input.source", "date.mode"),
+            wire("stamp", "input.stamp", "date.timestamp"),
+            wire("date", "date.date", "format.date"),
+            wire("text", "format.text", "heading.text"),
+            wire("render", "heading.element", "output.render"),
+        ],
+        [
+            prop(
+                "source",
+                "source",
+                {"kind": "choice", "options": ["From text", "From timestamp"]},
+                default="From text",
+            ),
+            prop("stamp", "stamp", {"kind": "number", "integer": True}),
+        ],
+    )
+
+    assert '(source ?? "From text"), "2026-11-09", (stamp ?? 0)' in written
+    assert 'mode === "ISO"' in written

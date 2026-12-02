@@ -79,6 +79,18 @@ const MENUS: Readonly<Record<string, Readonly<Record<string, ChoiceMenu>>>> = {
   replace: { mode: { search: "Search modes" } },
   pattern: { op: { search: "Search operations" } },
   "format-number": { mode: { search: "Search formats" } },
+  json: { op: { search: "Search operations" } },
+  date: { mode: { search: "Search sources" } },
+  "date-part": { part: { search: "Search date parts" } },
+  "date-math": {
+    op: { search: "Search operations" },
+    unit: { search: "Search units" },
+  },
+  "date-difference": { unit: { search: "Search units" } },
+  "format-date": {
+    mode: { search: "Search formats" },
+    style: { search: "Search styles" },
+  },
   number: {
     subtype: { search: "Search subtypes", names: { Number: "Decimal" } },
   },

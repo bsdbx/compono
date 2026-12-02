@@ -266,6 +266,7 @@ def test_compono_node_types_say_where_they_belong(
         ("set-field", "Objects", False),
         ("merge-objects", "Objects", False),
         ("nothing", "Values", False),
+        ("json", "Objects", False),
         ("switch", "Logic", False),
         ("compare", "Logic", False),
         ("boolean-math", "Logic", False),
@@ -284,6 +285,11 @@ def test_compono_node_types_say_where_they_belong(
         ("replace", "Text", False),
         ("pattern", "Text", False),
         ("format-number", "Text", False),
+        ("date", "Date", False),
+        ("date-part", "Date", False),
+        ("date-math", "Date", False),
+        ("format-date", "Date", False),
+        ("date-difference", "Date", False),
     ]
     assert [(each.id, each.on_node) for each in listed["number"].properties] == [
         ("subtype", False),

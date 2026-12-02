@@ -2,6 +2,7 @@
 
 import math
 import pkgutil
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import JsonValue
@@ -96,6 +97,7 @@ def test_the_node_types_and_their_categories() -> None:
         ("set-field", "Objects"),
         ("merge-objects", "Objects"),
         ("nothing", "Values"),
+        ("json", "Objects"),
         ("switch", "Logic"),
         ("compare", "Logic"),
         ("boolean-math", "Logic"),
@@ -114,6 +116,11 @@ def test_the_node_types_and_their_categories() -> None:
         ("replace", "Text"),
         ("pattern", "Text"),
         ("format-number", "Text"),
+        ("date", "Date"),
+        ("date-part", "Date"),
+        ("date-math", "Date"),
+        ("format-date", "Date"),
+        ("date-difference", "Date"),
     ]
 
 
@@ -537,6 +544,7 @@ def test_values_set_on_a_node_show_there() -> None:
         "set-field": [],
         "merge-objects": [],
         "nothing": ["value"],
+        "json": [],
         "switch": [],
         "compare": [],
         "boolean-math": [],
@@ -555,6 +563,11 @@ def test_values_set_on_a_node_show_there() -> None:
         "replace": [],
         "pattern": [],
         "format-number": [],
+        "date": [],
+        "date-part": [],
+        "date-math": [],
+        "format-date": [],
+        "date-difference": [],
     }
 
 
@@ -1665,6 +1678,102 @@ def test_format_number_uses_a_fixed_format_and_only_shows_currency_when_needed(
     assert output(evaluation, "formatted", "text") == expected
 
 
+def test_json_infers_fields_and_preserves_nested_arrays_when_stringifying() -> None:
+    source = '{"title":"Pro","2":true,"1":3,"options":["annual",null]}'
+    evaluation = run(
+        [
+            node("parse", "json", values={"text": source}),
+            node("fields", "break-object"),
+            node("stringify", "json", properties={"op": "Stringify"}),
+        ],
+        [
+            wire("fields", "parse.object", "fields.object"),
+            wire("stringify", "parse.object", "stringify.value"),
+        ],
+    )
+    assert output(evaluation, "parse", "valid") is True
+    assert output(evaluation, "fields", "field:title") == "Pro"
+    assert (
+        output(evaluation, "stringify", "text")
+        == '{"1":3,"2":true,"title":"Pro","options":["annual",null]}'
+    )
+
+
+@pytest.mark.parametrize(
+    "source", ["{", "[]", "null", '{"bad":NaN}', r'{"bad":"\uD800"}']
+)
+def test_json_parse_reports_invalid_object_text_without_a_node_error(
+    source: str,
+) -> None:
+    evaluation = run([node("parse", "json", values={"text": source})])
+    assert output(evaluation, "parse", "object") is None
+    assert output(evaluation, "parse", "valid") is False
+    assert evaluation.nodes["parse"].error is None
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (
+            {"text": "2026-11-09T18:30:00+02:00"},
+            datetime(2026, 11, 9, 16, 30, tzinfo=UTC),
+        ),
+        ({"text": "2026-02-29"}, None),
+        ({"text": "0001-01-01T00:00+02:00"}, None),
+        (
+            {
+                "mode": "From parts",
+                "year": 2026,
+                "month": 11,
+                "day": 9,
+                "hour": 18,
+                "minute": 30,
+            },
+            datetime(2026, 11, 9, 18, 30, tzinfo=UTC),
+        ),
+        ({"mode": "From parts", "year": 2026, "month": 11, "day": 31}, None),
+        (
+            {"mode": "From timestamp", "timestamp": -1},
+            datetime(1969, 12, 31, 23, 59, 59, 999000, tzinfo=UTC),
+        ),
+    ],
+)
+def test_date_constructs_strict_utc_values(
+    values: JsonValue, expected: datetime | None
+) -> None:
+    evaluation = run([node("date", "date", values=values)])
+    assert output(evaluation, "date", "date") == expected
+    if isinstance(values, dict) and "text" in values:
+        assert output(evaluation, "date", "valid") is (expected is not None)
+    else:
+        assert [socket.id for socket in evaluation.nodes["date"].sockets.outputs] == [
+            "date"
+        ]
+
+
+def test_date_nodes_wire_together_with_calendar_months_and_utc_formatting() -> None:
+    evaluation = run(
+        [
+            node("from", "date", values={"text": "2024-01-31T18:30+02:00"}),
+            node("math", "date-math", values={"unit": "Months", "amount": 1}),
+            node("part", "date-part", values={"part": "Weekday"}),
+            node("format", "format-date", values={"mode": "ISO"}),
+            node("difference", "date-difference", values={"unit": "Months"}),
+        ],
+        [
+            wire("math", "from.date", "math.date"),
+            wire("part", "math.date", "part.date"),
+            wire("format", "math.date", "format.date"),
+            wire("from", "math.date", "difference.from"),
+            wire("to", "from.date", "difference.to"),
+        ],
+    )
+    assert output(evaluation, "part") == 4
+    assert output(evaluation, "format", "text") == "2024-02-29T16:30:00.000Z"
+    assert output(evaluation, "difference") == -1
+    assert evaluation.nodes["difference"].sockets.outputs[0].label == "Months"
+
+
 @pytest.mark.parametrize(
     ("kind", "value", "target", "socket", "expected"),
     [
@@ -1678,6 +1787,21 @@ def test_format_number_uses_a_fixed_format_and_only_shows_currency_when_needed(
         ({"kind": "number"}, -0.0, "Text", TEXT, "0"),
         ({"kind": "number"}, 0.000001, "Text", TEXT, "0.000001"),
         ({"kind": "number"}, 0.0000001, "Text", TEXT, "1e-7"),
+        (
+            {"kind": "date"},
+            "2026-11-09T18:30:00+02:00",
+            "Text",
+            TEXT,
+            "2026-11-09T16:30:00.000Z",
+        ),
+        ({"kind": "date"}, None, "Text", TEXT, None),
+        (
+            {"kind": "date"},
+            "2026-11-09",
+            "Boolean",
+            BooleanType(),
+            True,
+        ),
         ({"kind": "text"}, "false", "Boolean", BooleanType(), True),
         ({"kind": "text"}, "", "Boolean", BooleanType(), False),
         ({"kind": "number"}, 0, "Boolean", BooleanType(), False),
@@ -1708,6 +1832,7 @@ def test_convert_scalars(
         ({"kind": "text"}, ("Number", "Boolean")),
         ({"kind": "number"}, ("Text", "Boolean")),
         ({"kind": "boolean"}, ("Number",)),
+        ({"kind": "date"}, ("Boolean", "Text")),
     ],
 )
 def test_convert_offers_only_targets_that_change_the_wired_type(

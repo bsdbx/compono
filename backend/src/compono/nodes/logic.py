@@ -30,12 +30,14 @@ from compono.graph.sockets import (
     AnyType,
     BooleanType,
     ChoiceType,
+    DateType,
     NothingType,
     NumberType,
     SocketType,
     TextType,
 )
 from compono.graph.values import Element, Value
+from compono.nodes.dates import JS_READ_DATE
 
 CATEGORY: Final = "Logic"
 
@@ -229,6 +231,21 @@ def _operand(code: Code) -> str:
     return written
 
 
+def _compare_dates(sides: tuple[Code, Code], operator: str, equality: bool) -> Js:
+    left, right = map(_operand, sides)
+    check = "" if equality else "a != null && b != null && "
+    return Js(
+        "((left, right) => { "
+        + JS_READ_DATE
+        + "const instant = (value) => { const date = read(value); if (!date) return null; "
+        'const fraction = typeof value === "string" ? /:[0-9]{2}\\.([0-9]+)/u.exec(value)?.[1] : ""; '
+        # JavaScript Date has millisecond resolution, while stored Date props can have microseconds.
+        'return date.toISOString().slice(0, -1) + (fraction ?? "").padEnd(6, "0").slice(3, 6); }; '
+        f"const a = instant(left), b = instant(right); return {check}a {operator} b; }})({left}, {right})",
+        nothing=False,
+    )
+
+
 def _compare_code(context: CodeContext) -> Mapping[str, Code]:
     comparison = context.inputs["op"]
     if isinstance(comparison, Js) or markup(comparison):
@@ -237,7 +254,10 @@ def _compare_code(context: CodeContext) -> Mapping[str, Code]:
     name = text(known(comparison)) or "Equal"
     sides = (context.inputs["a"], context.inputs["b"])
     operator = COMPARISONS[name]
-    if name in ("Equal", "Not equal"):
+    equality = name in EQUALITY
+    if any(isinstance(socket.type, DateType) for socket in context.input_sockets):
+        return {"result": _compare_dates(sides, operator, equality)}
+    if equality:
         # Nothing is null here, and undefined too in JavaScript
         a, b = (
             f"({side.code} ?? null)"

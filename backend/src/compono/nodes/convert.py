@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Mapping
-from decimal import Decimal
+from datetime import datetime
 from math import isfinite, isnan
 from typing import Final
 
@@ -25,11 +25,13 @@ from compono.graph.sockets import (
     AnyType,
     BooleanType,
     ChoiceType,
+    DateType,
     NumberType,
     SocketType,
     TextType,
 )
-from compono.graph.values import JS_WHITESPACE, Value
+from compono.graph.values import JS_WHITESPACE, Value, iso_date, number_text
+from compono.nodes.dates import JS_READ_DATE
 
 TARGETS: Final[Mapping[str, SocketType]] = {
     "Number": NumberType(),
@@ -41,6 +43,7 @@ _TARGETS_BY_SOURCE: Final[Mapping[str, tuple[str, ...]]] = {
     "number": ("Text", "Boolean"),
     "boolean": ("Number",),
     "choice": ("Text", "Number", "Boolean"),
+    "date": ("Boolean", "Text"),
     "nothing": tuple(TARGETS),
     "any": tuple(TARGETS),
 }
@@ -106,26 +109,14 @@ def _number(value: Value) -> int | float | None:
     return None
 
 
-def _number_text(value: float) -> str:
-    if value == 0:
-        return "0"
-    # Use the same thresholds and exponent spelling as JavaScript's number strings.
-    decimal = Decimal(repr(value))
-    if -6 <= decimal.adjusted() < 21:
-        plain = format(decimal, "f")
-        return plain.rstrip("0").rstrip(".") if "." in plain else plain
-    coefficient, _, exponent = format(decimal.normalize(), "e").partition("e")
-    return f"{coefficient}e{int(exponent):+d}"
-
-
-def _input_options(sockets: tuple[Input, ...]) -> tuple[tuple[str, ...], bool]:
+def _input_options(sockets: tuple[Input, ...]) -> tuple[tuple[str, ...], SocketType]:
     source, target = (socket.type for socket in sockets)
     assert isinstance(target, ChoiceType)
-    return target.options, isinstance(source, ChoiceType)
+    return target.options, source
 
 
 def _evaluate(context: EvaluateContext) -> Mapping[str, Value]:
-    options, choice_source = _input_options(context.input_sockets)
+    options, source = _input_options(context.input_sockets)
     target = _target(context.inputs["to"], options)
     value = context.inputs["value"]
     if target == "Boolean":
@@ -136,23 +127,33 @@ def _evaluate(context: EvaluateContext) -> Mapping[str, Value]:
             }
         return {"result": value is not None}
     if target == "Text":
-        if choice_source and isinstance(value, str):
+        if isinstance(source, DateType):
+            return {"result": iso_date(value) if isinstance(value, datetime) else None}
+        if isinstance(source, ChoiceType) and isinstance(value, str):
             return {"result": value}
         number = (
             _finite_number(value)
             if isinstance(value, (int, float)) and not isinstance(value, bool)
             else None
         )
-        return {"result": None if number is None else _number_text(number)}
+        return {"result": None if number is None else number_text(number)}
 
     return {"result": _number(value)}
 
 
-def _conversion(target: str, value: str, choice_source: bool) -> str:
+def _conversion(target: str, value: str, source: SocketType) -> str:
     if target == "Boolean":
         return f"!!({value})"
     if target == "Text":
-        strings = 'typeof value === "string" || ' if choice_source else ""
+        if isinstance(source, DateType):
+            return (
+                "((value) => { "
+                + JS_READ_DATE
+                + f"return read(value)?.toISOString() ?? null; }})({value})"
+            )
+        strings = (
+            'typeof value === "string" || ' if isinstance(source, ChoiceType) else ""
+        )
         return (
             f'((value) => {strings}(typeof value === "number" && value - value === 0) '
             "? `${value}` : null)"
@@ -174,25 +175,25 @@ def _code(context: CodeContext) -> Mapping[str, Code]:
     if value is None:
         raise NodeError("Can't export Convert's input")
 
-    options, choice_source = _input_options(context.input_sockets)
+    options, source = _input_options(context.input_sockets)
     selector = context.inputs["to"]
     if not isinstance(selector, Js) or len(options) == 1:
         target = _target(selector, options)
         return {
             "result": Js(
-                _conversion(target, value, choice_source), nothing=target != "Boolean"
+                _conversion(target, value, source), nothing=target != "Boolean"
             )
         }
 
     fallback = _target(selector.fallback, options)
     cases = " ".join(
-        f"target === {literal(target)} ? {_conversion(target, 'value', choice_source)} :"
+        f"target === {literal(target)} ? {_conversion(target, 'value', source)} :"
         for target in options
         if target != fallback
     )
     return {
         "result": Js(
-            f"((target, value) => {cases} {_conversion(fallback, 'value', choice_source)})"
+            f"((target, value) => {cases} {_conversion(fallback, 'value', source)})"
             f"({expression(selector)}, {value})"
         )
     }
