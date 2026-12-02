@@ -22,6 +22,7 @@ from compono.graph.sockets import (
     ObjectType,
     SlotType,
     SocketType,
+    StateType,
     name_of,
 )
 from compono.graph.values import Value, from_json, type_of
@@ -44,7 +45,7 @@ def _check(props: Sequence[Prop]) -> None:
             raise NodeError(f"Two props are named {name}")
         names.add(name)
 
-        if isinstance(prop.type, (SlotType, NothingType, AnyType)):
+        if isinstance(prop.type, (SlotType, NothingType, AnyType, StateType)):
             raise NodeError(f"{name} can't be {name_of(prop.type)}")
 
         try:

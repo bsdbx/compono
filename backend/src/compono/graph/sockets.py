@@ -69,6 +69,18 @@ class SlotType(_Type):
     kind: Literal["slot"] = "slot"
 
 
+type StateKind = Literal["boolean", "text", "number", "integer"]
+
+
+class StateType(_Type):
+    kind: Literal["state"] = "state"
+    value_kind: StateKind | None = None
+
+
+class ActionType(_Type):
+    kind: Literal["action"] = "action"
+
+
 class NothingType(_Type):
     """No value. A wire that brings Nothing counts as no wire."""
 
@@ -92,6 +104,8 @@ type SocketType = Annotated[
     | DateType
     | ElementType
     | SlotType
+    | StateType
+    | ActionType
     | NothingType
     | AnyType,
     Discriminator("kind"),
@@ -134,6 +148,11 @@ def accepts(into: SocketType, out: SocketType) -> bool:
 
     if isinstance(into, ListType):
         return isinstance(out, ListType) and accepts(into.item, out.item)
+
+    if isinstance(into, StateType):
+        return isinstance(out, StateType) and (
+            into.value_kind is None or into.value_kind == out.value_kind
+        )
 
     # Boolean, Date, Element and Nothing take only themselves
     return type(into) is type(out)

@@ -5,6 +5,12 @@ import {
   useRef,
   useState,
 } from "react";
+import type { StateValue } from "@/api/types";
+import {
+  isStateValue,
+  PREVIEW_EVENTS,
+  type PreviewEvent,
+} from "./preview-runtime";
 import {
   type Bounds,
   type Point,
@@ -63,11 +69,44 @@ function finishPan() {
   if (document.documentElement.hasPointerCapture(current.pointer)) document.documentElement.releasePointerCapture(current.pointer);
   send("pan", { phase: "end" });
 }
+function replaceContent(html) {
+  const active = document.activeElement;
+  const id = active?.getAttribute("data-compono-interaction");
+  const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  const selector = "[data-compono-interaction]:not([data-compono-controlled])";
+  const local = new Map([...root.querySelectorAll(selector)].map(element => [element.dataset.componoInteraction, element]));
+  root.innerHTML = html;
+  for (const element of root.querySelectorAll(selector)) {
+    const before = local.get(element.dataset.componoInteraction);
+    if (element instanceof HTMLInputElement && before instanceof HTMLInputElement) {
+      if (element.type === "checkbox" && before.type === "checkbox") {
+        if (before.defaultChecked === element.defaultChecked) element.checked = before.checked;
+      } else if (element.type !== "checkbox" && before.type !== "checkbox" && before.defaultValue === element.defaultValue) {
+        element.value = before.value;
+      }
+    } else if (element instanceof HTMLTextAreaElement && before instanceof HTMLTextAreaElement && before.defaultValue === element.defaultValue) {
+      element.value = before.value;
+    } else if (element instanceof HTMLSelectElement && before instanceof HTMLSelectElement) {
+      const defaults = select => [...select.options].map(option => [option.value, option.defaultSelected]);
+      if (JSON.stringify(defaults(before)) === JSON.stringify(defaults(element))) element.value = before.value;
+    } else if (element instanceof HTMLDetailsElement && before instanceof HTMLDetailsElement) {
+      const defaultOpen = details => details.hasAttribute("data-compono-default-open");
+      if (defaultOpen(before) === defaultOpen(element)) element.open = before.open;
+    }
+  }
+  if (!id) return;
+  const next = [...root.querySelectorAll("[data-compono-interaction]")].find(element => element.dataset.componoInteraction === id);
+  next?.focus({ preventScroll: true });
+  if (selection?.[0] != null && (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement) && next.selectionStart != null) {
+    next.setSelectionRange(...selection);
+  }
+}
 addEventListener("message", event => {
   if (event.source !== parent) return;
   const data = event.data;
   if (data?.type === "compono:preview-html" && typeof data.html === "string") {
-    finishPan(); revision = data.revision; root.innerHTML = data.html; observe(); schedule();
+    finishPan(); revision = data.revision; replaceContent(data.html); observe(); schedule();
   } else if (data?.type === "compono:preview-view" && Number.isFinite(data.x) && Number.isFinite(data.y)) {
     shift = { x: data.x, y: data.y };
     root.style.transform = "translate(" + shift.x + "px," + shift.y + "px)";
@@ -90,13 +129,49 @@ addEventListener("pointercancel", finishPan);
 addEventListener("lostpointercapture", finishPan);
 addEventListener("blur", finishPan);
 addEventListener("auxclick", event => { if (event.button === 1) event.preventDefault(); });
-addEventListener("click", event => { if (event.target instanceof Element && event.target.closest("a")) event.preventDefault(); }, true);
+function action(element, event, value) {
+  if (element?.dataset.componoActions?.split(" ").includes(event)) {
+    send("action", { revision, id: element.dataset.componoInteraction, event, value });
+  }
+}
+function submit(event, form, button) {
+  if (!form?.matches("[data-compono-actions~='submit']")) return;
+  event.preventDefault();
+  // The frame's sandbox blocks native submissions before the submit event.
+  if (form.noValidate || button?.formNoValidate || form.reportValidity()) action(form, "submit", null);
+}
+addEventListener("click", event => {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest("a")) event.preventDefault();
+  action(event.target.closest("[data-compono-actions~='click']"), "click", null);
+  const button = event.target.closest("button,input");
+  if ((button instanceof HTMLButtonElement || button instanceof HTMLInputElement) && button.type === "submit" && !button.disabled) {
+    submit(event, button.form, button);
+  }
+}, true);
+addEventListener("input", event => {
+  const target = event.target;
+  if (target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type !== "checkbox")) action(target, "change", target.value);
+});
+addEventListener("change", event => {
+  const target = event.target;
+  if (target instanceof HTMLSelectElement) action(target, "change", target.value);
+  else if (target instanceof HTMLInputElement && target.type === "checkbox") action(target, "change", target.checked);
+});
+addEventListener("submit", event => {
+  event.preventDefault();
+  if (event.target instanceof HTMLFormElement) action(event.target, "submit", null);
+});
 addEventListener("wheel", event => {
   event.preventDefault();
   if (event.ctrlKey || event.metaKey) send("zoom", { delta: event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1) });
 }, { passive: false });
 addEventListener("keydown", event => {
   const target = event.target;
+  if (event.key === "Enter" && !event.isComposing && target instanceof HTMLInputElement && target.type !== "checkbox" && target.form) {
+    const button = [...target.form.elements].find(element => (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.type === "submit");
+    if (!button?.disabled) submit(event, target.form, button);
+  }
   if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey &&
       !(target instanceof HTMLElement && (target.isContentEditable || target.closest('input,textarea,select,[role="textbox"],[role="combobox"]')))) {
     event.preventDefault(); event.stopPropagation(); send("center");
@@ -118,6 +193,7 @@ export function PreviewFrame({
   centerRequest = 0,
   onZoomChange,
   onScaleChange,
+  onAction,
 }: {
   html: string;
   width: number;
@@ -127,6 +203,7 @@ export function PreviewFrame({
   centerRequest?: number;
   onZoomChange?: (zoom: number) => void;
   onScaleChange?: (scale: number) => void;
+  onAction?: (id: string, event: PreviewEvent, value: StateValue) => void;
 }) {
   const box = useRef<HTMLElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -157,6 +234,7 @@ export function PreviewFrame({
     key,
     sizeKey,
     onZoomChange,
+    onAction,
   });
   live.current = {
     box: boxSize,
@@ -167,6 +245,7 @@ export function PreviewFrame({
     key,
     sizeKey,
     onZoomChange,
+    onAction,
   };
 
   const move = useCallback((x: number, y: number, relative = true) => {
@@ -254,6 +333,14 @@ export function PreviewFrame({
             ? before
             : { key: now.sizeKey, bounds },
         );
+      } else if (
+        data?.type === "compono:preview-action" &&
+        data.revision === revision.current &&
+        typeof data.id === "string" &&
+        PREVIEW_EVENTS.includes(data.event) &&
+        isStateValue(data.value)
+      ) {
+        now.onAction?.(data.id, data.event, data.value);
       } else if (data?.type === "compono:preview-pan") {
         if (data.phase === "start") setPanning(true);
         else if (data.phase === "end") setPanning(false);

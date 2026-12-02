@@ -18,7 +18,7 @@ from compono.graph.node_types import (
     Sockets,
     SocketsContext,
 )
-from compono.graph.sockets import ElementType
+from compono.graph.sockets import ActionType, ElementType
 from compono.graph.values import Value, from_json
 from compono.nodes.component import COMPONENT_INPUT, render_path
 
@@ -51,6 +51,7 @@ def with_components(
                         prop.name,
                         prop.type,
                         from_json(prop.default, prop.type),
+                        wire_only=isinstance(prop.type, ElementType | ActionType),
                     )
                     for prop in graph.props
                 ),
@@ -69,6 +70,7 @@ def with_components(
                     types,
                     prop_values=context.inputs,
                     iterations=context.iterations,
+                    runtime=context.runtime.at(context.node_id),
                 )
             finally:
                 active.remove(kind)
@@ -92,6 +94,7 @@ def with_components(
             evaluate=render,
             accepts_unselected_choices=tuple(prop.id for prop in graph.props),
             component_graph=graph,
+            code_always=True,
         )
 
     for component_id, name, stored in components:

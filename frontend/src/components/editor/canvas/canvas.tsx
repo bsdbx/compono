@@ -1593,18 +1593,14 @@ function Flow({
                 <div
                   key={id}
                   data-repeat-zone={id}
-                  className="pointer-events-none absolute -z-10 rounded-xl border border-amber-400/30 bg-amber-400/5"
+                  className="pointer-events-none absolute -z-10 rounded-xl border border-slate-500/40 bg-slate-500/10"
                   style={{
                     left: bounds.left,
                     top: bounds.top,
                     width: bounds.right - bounds.left,
                     height: bounds.bottom - bounds.top,
                   }}
-                >
-                  <span className="absolute top-3 left-4 text-amber-200/80 text-xs">
-                    Repeat Zone
-                  </span>
-                </div>
+                />
               ))}
             </ViewportPortal>
           )}

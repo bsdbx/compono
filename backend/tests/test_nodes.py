@@ -89,6 +89,11 @@ def test_the_node_types_and_their_categories() -> None:
         ("component-output", "Component"),
         ("element", "Elements"),
         ("fragment", "Component"),
+        ("svg-element", "Elements"),
+        ("input", "Elements"),
+        ("textarea", "Elements"),
+        ("checkbox", "Elements"),
+        ("select", "Elements"),
         ("boolean", "Values"),
         ("number", "Values"),
         ("text", "Values"),
@@ -99,6 +104,9 @@ def test_the_node_types_and_their_categories() -> None:
         ("merge-objects", "Objects"),
         ("nothing", "Values"),
         ("json", "Objects"),
+        ("get-field", "Objects"),
+        ("has-field", "Objects"),
+        ("pick-fields", "Objects"),
         ("switch", "Logic"),
         ("compare", "Logic"),
         ("boolean-math", "Logic"),
@@ -106,6 +114,9 @@ def test_the_node_types_and_their_categories() -> None:
         ("check", "Logic"),
         ("number-check", "Logic"),
         ("convert", "Logic"),
+        ("math", "Logic"),
+        ("clamp", "Logic"),
+        ("match", "Logic"),
         ("join", "Text"),
         ("text-length", "Text"),
         ("slice", "Text"),
@@ -117,11 +128,14 @@ def test_the_node_types_and_their_categories() -> None:
         ("replace", "Text"),
         ("pattern", "Text"),
         ("format-number", "Text"),
+        ("encode-url", "Text"),
+        ("plural", "Text"),
         ("date", "Date"),
         ("date-part", "Date"),
         ("date-math", "Date"),
         ("format-date", "Date"),
         ("date-difference", "Date"),
+        ("relative-time", "Date"),
         ("list", "Lists"),
         ("range", "Lists"),
         ("list-length", "Lists"),
@@ -131,9 +145,15 @@ def test_the_node_types_and_their_categories() -> None:
         ("map", "Lists"),
         ("filter", "Lists"),
         ("sort", "Lists"),
+        ("find-item", "Lists"),
+        ("aggregate", "Lists"),
+        ("render-list", "Lists"),
         ("for-each", "Lists"),
         ("repeat-input", "Lists"),
         ("repeat-output", "Lists"),
+        ("state", "Interaction"),
+        ("update-state", "Interaction"),
+        ("emit-event", "Interaction"),
     ]
 
 
@@ -148,6 +168,29 @@ def test_saved_template_nodes_are_reported_as_unsupported() -> None:
 
     assert evaluation.nodes["old"].error == "There's no template node"
     assert evaluation.nodes["title"].skipped
+
+
+def test_match_uses_its_default_when_an_optional_choice_has_no_value() -> None:
+    evaluation = run(
+        [
+            node("input", "component-input"),
+            node(
+                "plan",
+                "match",
+                values={"choice:monthly": "Monthly", "default": "Select a plan"},
+            ),
+        ],
+        [wire("plan", "input.plan", "plan.value")],
+        [prop("plan", "plan", {"kind": "choice", "options": ["monthly", "yearly"]})],
+    )
+    assert evaluation.wires == {}
+    assert output(evaluation, "plan", "result") == "Select a plan"
+    assert [socket.label for socket in evaluation.nodes["plan"].sockets.inputs] == [
+        "Value",
+        "monthly",
+        "yearly",
+        "Default",
+    ]
 
 
 def test_a_new_component_has_its_input_and_output() -> None:
@@ -338,6 +381,72 @@ def test_an_elements_sockets_follow_its_tag() -> None:
     assert inputs("wired") == ["tag", "href", "text", "class"]
     assert output(evaluation, "wired", "element") == Element(tag="a")
     assert evaluation.wires == {}
+
+
+def test_semantic_attributes_follow_the_element_tag() -> None:
+    evaluation = run(
+        [
+            node(
+                "button",
+                "element",
+                values={"tag": "button", "type": "button", "disabled": True},
+                properties={"aria-label": "Delete item", "aria-pressed": False},
+            ),
+            node("label", "element", values={"tag": "label", "for": "name"}),
+            node("section", "element", values={"tag": "section", "disabled": True}),
+        ]
+    )
+    assert output(evaluation, "button", "element") == Element(
+        "button",
+        attributes=(
+            ("type", "button"),
+            ("disabled", True),
+            ("aria-label", "Delete item"),
+            ("aria-pressed", "false"),
+        ),
+    )
+    assert output(evaluation, "label", "element") == Element(
+        "label", attributes=(("for", "name"),)
+    )
+    assert output(evaluation, "section", "element") == Element("section")
+
+
+def test_svg_shapes_keep_their_attributes_and_child_order() -> None:
+    evaluation = run(
+        [
+            node(
+                "svg",
+                "svg-element",
+                groups={"children": ["line", "circle"]},
+                properties={"aria-hidden": True},
+            ),
+            node(
+                "line",
+                "svg-element",
+                values={"tag": "path", "d": "M0 12h24", "stroke-width": 1.5},
+            ),
+            node("circle", "svg-element", values={"tag": "circle", "r": 4}),
+        ],
+        [
+            wire("w1", "circle.element", "svg.children/circle"),
+            wire("w2", "line.element", "svg.children/line"),
+        ],
+    )
+    assert evaluation.wires == {}
+    assert evaluation.nodes["line"].sockets.groups == ()
+    assert output(evaluation, "svg", "element") == Element(
+        "svg",
+        attributes=(
+            ("viewBox", "0 0 24 24"),
+            ("width", 24),
+            ("height", 24),
+            ("aria-hidden", "true"),
+        ),
+        children=(
+            Element("path", attributes=(("d", "M0 12h24"), ("stroke-width", 1.5))),
+            Element("circle", attributes=(("cx", 12), ("cy", 12), ("r", 4))),
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -610,6 +719,11 @@ def test_values_set_on_a_node_show_there() -> None:
         "component-output": [],
         "element": [],
         "fragment": [],
+        "svg-element": [],
+        "input": [],
+        "textarea": [],
+        "checkbox": [],
+        "select": [],
         "boolean": ["value"],
         "number": ["value"],
         "text": ["value"],
@@ -620,6 +734,9 @@ def test_values_set_on_a_node_show_there() -> None:
         "merge-objects": [],
         "nothing": ["value"],
         "json": [],
+        "get-field": [],
+        "has-field": [],
+        "pick-fields": [],
         "switch": [],
         "compare": [],
         "boolean-math": [],
@@ -627,6 +744,9 @@ def test_values_set_on_a_node_show_there() -> None:
         "check": [],
         "number-check": [],
         "convert": [],
+        "math": [],
+        "clamp": [],
+        "match": [],
         "join": [],
         "text-length": [],
         "slice": [],
@@ -638,11 +758,14 @@ def test_values_set_on_a_node_show_there() -> None:
         "replace": [],
         "pattern": [],
         "format-number": [],
+        "encode-url": [],
+        "plural": [],
         "date": [],
         "date-part": [],
         "date-math": [],
         "format-date": [],
         "date-difference": [],
+        "relative-time": [],
         "list": [],
         "range": [],
         "list-length": [],
@@ -652,9 +775,15 @@ def test_values_set_on_a_node_show_there() -> None:
         "map": [],
         "filter": [],
         "sort": [],
+        "find-item": [],
+        "aggregate": [],
+        "render-list": [],
         "for-each": [],
         "repeat-input": [],
         "repeat-output": [],
+        "state": [],
+        "update-state": [],
+        "emit-event": [],
     }
 
 

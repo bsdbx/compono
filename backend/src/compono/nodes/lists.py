@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from datetime import datetime
+from math import isfinite
 from typing import Final
 
 from compono.graph.node_types import (
@@ -11,6 +12,7 @@ from compono.graph.node_types import (
     Group,
     Input,
     Js,
+    Jsx,
     NodeError,
     NodeType,
     Output,
@@ -414,13 +416,19 @@ MAP: Final = NodeType(
     code=_map_code,
 )
 
-FILTER_MODES: Final = ("Is present", "Is truthy", "Equals", "Does not equal")
+FILTER_MODES: Final = (
+    "Is present",
+    "Is truthy",
+    "Equals",
+    "Does not equal",
+    "Contains text",
+)
 FILTER_OP: Final = Input(
     "op", "Check", ChoiceType(options=FILTER_MODES), FILTER_MODES[0]
 )
 
 
-def _filter_sockets(context: SocketsContext) -> Sockets:
+def _filter_sockets(context: SocketsContext, find: bool = False) -> Sockets:
     source = _list_type(context)
     field = _field(context)
     mode = context.wired_values.get("op") or context.typed.get("op")
@@ -434,8 +442,13 @@ def _filter_sockets(context: SocketsContext) -> Sockets:
         if isinstance(source.item, ObjectType) and isinstance(selected, str)
         else source.item
     )
-    match_value = Input("value", "Match", check, allow_stale_value=True)
-    compare = mode in ("Equals", "Does not equal")
+    match_value = Input(
+        "value",
+        "Match",
+        TextType() if mode == "Contains text" else check,
+        allow_stale_value=True,
+    )
+    compare = mode in ("Equals", "Does not equal", "Contains text")
     return Sockets(
         inputs=(
             FILTER_OP,
@@ -444,7 +457,13 @@ def _filter_sockets(context: SocketsContext) -> Sockets:
             *((match_value,) if compare else ()),
         ),
         inactive_inputs=() if compare else (match_value,),
-        outputs=(Output("list", "List", source),),
+        outputs=(
+            Output("item", "Item", source.item),
+            Output("index", "Index", INTEGER),
+            Output("found", "Found", BooleanType()),
+        )
+        if find
+        else (Output("list", "List", source),),
     )
 
 
@@ -458,7 +477,7 @@ def _matches(value: Value, expected: Value) -> bool:
     return value == expected
 
 
-def _filter(context: EvaluateContext) -> Mapping[str, Value]:
+def _filter(context: EvaluateContext, find: bool = False) -> Mapping[str, Value]:
     field = context.inputs.get("field")
     mode = context.inputs["op"]
     expected = context.inputs.get("value")
@@ -471,12 +490,26 @@ def _filter(context: EvaluateContext) -> Mapping[str, Value]:
             return _matches(value, expected)
         if mode == "Does not equal":
             return not _matches(value, expected)
+        if mode == "Contains text":
+            return isinstance(value, str) and (
+                expected is None
+                or isinstance(expected, str)
+                and expected.lower() in value.lower()
+            )
         return value is not None
 
-    return {"list": tuple(filter(include, items(context.inputs["list"])))}
+    values = items(context.inputs["list"])
+    if find:
+        index = next((index for index, item in enumerate(values) if include(item)), -1)
+        return {
+            "index": index,
+            "item": values[index] if index >= 0 else None,
+            "found": index >= 0,
+        }
+    return {"list": tuple(filter(include, values))}
 
 
-def _filter_code(context: CodeContext) -> Mapping[str, Code]:
+def _filter_code(context: CodeContext, find: bool = False) -> Mapping[str, Code]:
     mode = context.inputs["op"]
     field = js_of(context.inputs.get("field"))
     value = context.inputs.get("value")
@@ -494,16 +527,29 @@ def _filter_code(context: CodeContext) -> Mapping[str, Code]:
         if date == "false"
         else f"{date} ? dateKey(value) === dateKey(expected) : {scalar_equal}"
     )
+    search = "findIndex" if find else "filter"
     code = (
         "((list, op, field, expected) => { "
         + JS_PROJECT
         + (JS_DATE_KEY if date != "false" else "")
-        + "return (list ?? []).filter((item) => { const value = read(item) ?? null; "
+        + f"list ??= []; const result = list.{search}((item) => {{ const value = read(item) ?? null; "
         'if (op === "Is truthy") return !!value; expected ??= null; '
+        'if (op === "Contains text") return typeof value === "string" && value.toLowerCase().includes((expected ?? "").toLowerCase()); '
         f"const equal = value == null || expected == null ? value === expected : {equality}; "
         'return op === "Equals" ? equal : op === "Does not equal" ? !equal : value != null; '
-        f"}}); }})({args})"
+        "}); "
+        + (
+            "return {item: list[result] ?? null, index: result, found: result >= 0}; "
+            if find
+            else "return result; "
+        )
+        + f"}})({args})"
     )
+    if find:
+        return {
+            key: Js(f"{code}.{key}", nothing=key == "item")
+            for key in ("item", "index", "found")
+        }
     return {"list": Js(code, nothing=False)}
 
 
@@ -596,6 +642,119 @@ SORT: Final = NodeType(
     code=_sort_code,
 )
 
+
+FIND_ITEM: Final = NodeType(
+    type="find-item",
+    name="Find Item",
+    category=CATEGORY,
+    sockets=lambda context: _filter_sockets(context, find=True),
+    evaluate=lambda context: _filter(context, find=True),
+    code=lambda context: _filter_code(context, find=True),
+)
+
+
+def _aggregate(context: EvaluateContext) -> Mapping[str, Value]:
+    values = [
+        float(value)
+        for item in items(context.inputs["list"])
+        if (value := number(item)) is not None
+    ]
+    mode = context.inputs["op"]
+    if not values:
+        return {"result": 0 if mode == "Sum" else None}
+    result = (
+        min(values) if mode == "Min" else max(values) if mode == "Max" else _sum(values)
+    )
+    if mode == "Average":
+        result /= len(values)
+    if not isfinite(result):
+        raise NodeError("Aggregate needs a finite result")
+    return {"result": result}
+
+
+def _sum(values: list[float]) -> float:
+    # Use the same accumulation order as the JavaScript exporter.
+    result = 0.0
+    for value in values:
+        result += value
+    return result
+
+
+def _aggregate_code(context: CodeContext) -> Mapping[str, Code]:
+    return {
+        "result": Js(
+            "((list, mode) => { let count = 0, result = 0; "
+            "for (const value of list ?? []) { if (value == null) continue; "
+            'if (mode === "Min") result = count ? globalThis.Math.min(result, value) : value; '
+            'else if (mode === "Max") result = count ? globalThis.Math.max(result, value) : value; '
+            "else result += value; count += 1; } "
+            'if (!count && mode !== "Sum") return null; if (mode === "Average") result /= count; '
+            'if (!globalThis.Number.isFinite(result)) throw new RangeError("Aggregate needs a finite result"); '
+            f"return result; }})({_args(context, 'list', 'op')})"
+        )
+    }
+
+
+AGGREGATE: Final = NodeType(
+    type="aggregate",
+    name="Aggregate",
+    category=CATEGORY,
+    sockets=lambda _: Sockets(
+        inputs=(
+            Input(
+                "op",
+                "Operation",
+                ChoiceType(options=("Sum", "Average", "Min", "Max")),
+                "Sum",
+            ),
+            Input("list", "List", ListType(item=NumberType()), wire_only=True),
+        ),
+        outputs=(Output("result", "Result", NumberType()),),
+    ),
+    evaluate=_aggregate,
+    code=_aggregate_code,
+)
+
+
+def _render_list(context: EvaluateContext) -> Mapping[str, Value]:
+    return {
+        "element": Element(
+            "",
+            children=tuple(
+                item
+                for item in items(context.inputs["list"])
+                if isinstance(item, Element)
+            ),
+        )
+    }
+
+
+def _render_list_code(context: CodeContext) -> Mapping[str, Code]:
+    value = context.inputs["list"]
+    if isinstance(value, Js):
+        return {"element": Jsx("", children=(value,))}
+    return {
+        "element": Jsx(
+            "",
+            children=tuple(item for item in items(value) if isinstance(item, Element))
+            if isinstance(value, tuple)
+            else (),
+        )
+    }
+
+
+RENDER_LIST: Final = NodeType(
+    type="render-list",
+    name="Render List",
+    category=CATEGORY,
+    sockets=lambda _: Sockets(
+        inputs=(Input("list", "List", ListType(item=ElementType()), wire_only=True),),
+        outputs=(Output("element", "Element", ElementType()),),
+    ),
+    evaluate=_render_list,
+    code=_render_list_code,
+)
+
 NODE_TYPES: Final = (
     LIST,
     RANGE,
@@ -606,4 +765,7 @@ NODE_TYPES: Final = (
     MAP,
     FILTER,
     SORT,
+    FIND_ITEM,
+    AGGREGATE,
+    RENDER_LIST,
 )

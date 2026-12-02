@@ -24,6 +24,7 @@ import type {
   Saved,
   SignIn,
   SignUp,
+  StateValue,
   Team,
   TeamChanges,
 } from "./types";
@@ -416,7 +417,11 @@ export const listNodeTypes = (options: GraphOptions = {}) =>
   );
 
 /** Evaluate Graph. */
-export const evaluateGraph = (options: GraphOptions & { body: Graph }) =>
+export const evaluateGraph = (
+  options: GraphOptions & {
+    body: Graph & { preview_state?: Record<string, StateValue> };
+  },
+) =>
   request<Evaluated>("POST", graphEndpoint("evaluate", options.path), options);
 
 /** Generate Code. */

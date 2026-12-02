@@ -797,6 +797,16 @@ export function addRepeatVariable(
   return addObjectField(graph, entry, crypto.randomUUID(), type, "Variable");
 }
 
+export function addMatchCase(graph: Graph, node: string): Graph {
+  return addObjectField(
+    graph,
+    node,
+    crypto.randomUUID(),
+    { kind: "text" },
+    "case",
+  );
+}
+
 export function renameObjectField(
   graph: Graph,
   nodeId: string,

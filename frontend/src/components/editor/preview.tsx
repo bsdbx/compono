@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { StateValue } from "@/api/types";
 import { useEvaluation } from "@/components/editor/canvas/data";
 import { readGraph } from "@/components/editor/canvas/graph";
 import type { Draft } from "@/components/editor/draft";
@@ -19,6 +20,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { PreviewFrame, type PreviewZoom } from "./preview-frame";
+import {
+  applyPreviewAction,
+  PREVIEW_EVENTS,
+  type PreviewAction,
+  type PreviewEvent,
+  type PreviewState,
+} from "./preview-runtime";
 import { screenHeight } from "./preview-size";
 import { SizePicker } from "./preview-sizes";
 import { previewZoom } from "./preview-view";
@@ -50,7 +58,9 @@ const escapeHtml = (text: string) =>
   );
 
 /** A rendered value as HTML: an element and its children, with every text and attribute escaped. */
-export function toHtml(value: unknown): string {
+type Bindings = Map<string, Partial<Record<PreviewEvent, PreviewAction>>>;
+
+export function toHtml(value: unknown, bindings?: Bindings): string {
   if (typeof value === "string") {
     return escapeHtml(value);
   }
@@ -60,7 +70,7 @@ export function toHtml(value: unknown): string {
   }
 
   if (Array.isArray(value)) {
-    return value.map(toHtml).join("");
+    return value.map((item) => toHtml(item, bindings)).join("");
   }
 
   if (typeof value !== "object" || value === null || !("tag" in value)) {
@@ -72,8 +82,13 @@ export function toHtml(value: unknown): string {
     className?: unknown;
     attributes?: Record<string, unknown>;
     children?: unknown[];
+    interaction?: unknown;
+    controlled?: boolean;
+    actions?: Partial<Record<PreviewEvent, PreviewAction>>;
   };
-  const inner = (element.children ?? []).map(toHtml).join("");
+  const inner = (element.children ?? [])
+    .map((child) => toHtml(child, bindings))
+    .join("");
   const tag = String(element.tag);
   // A fragment is only its children
   if (!/^[a-z][a-z0-9-]*$/.test(tag)) {
@@ -89,6 +104,7 @@ export function toHtml(value: unknown): string {
       ([name, attribute]) =>
         /^[a-z][a-z0-9-]*$/i.test(name) &&
         !/^on/i.test(name) &&
+        !name.toLowerCase().startsWith("data-compono-") &&
         attribute !== false &&
         attribute !== null &&
         attribute !== undefined,
@@ -99,9 +115,29 @@ export function toHtml(value: unknown): string {
         : ` ${name}="${escapeHtml(String(attribute))}"`,
     )
     .join("");
+  let interactive = "";
+  if (typeof element.interaction === "string" && bindings) {
+    interactive = ` data-compono-interaction="${escapeHtml(element.interaction)}"`;
+    if (element.controlled) interactive += " data-compono-controlled";
+    if (tag === "details" && element.attributes?.open === true) {
+      interactive += " data-compono-default-open";
+    }
+    if (element.actions) {
+      const events = PREVIEW_EVENTS.filter((event) => element.actions?.[event]);
+      if (events.length) {
+        bindings.set(element.interaction, element.actions);
+        interactive += ` data-compono-actions="${events.join(" ")}"`;
+      }
+    }
+  }
+  // The HTML parser consumes the first newline in these elements.
+  const content =
+    (tag === "textarea" || tag === "pre") && /^[\r\n]/.test(inner)
+      ? `\n${inner}`
+      : inner;
   return VOID.has(tag)
-    ? `<${tag}${className}${attributes}>`
-    : `<${tag}${className}${attributes}>${inner}</${tag}>`;
+    ? `<${tag}${className}${attributes}${interactive}>`
+    : `<${tag}${className}${attributes}${interactive}>${content}</${tag}>`;
 }
 
 function Box({ children }: { children: React.ReactNode }) {
@@ -196,7 +232,15 @@ export function Preview({
     () => (content ? readGraph(content.graph) : undefined),
     [content],
   );
-  const evaluated = useEvaluation(graph);
+  const [session, setSession] = useState<{
+    component: string | undefined;
+    values?: PreviewState;
+  }>({ component: componentId });
+  if (session.component !== componentId) setSession({ component: componentId });
+  const evaluated = useEvaluation(
+    graph,
+    session.component === componentId ? session.values : undefined,
+  );
   const [zoom, setZoom] = usePreviewZoom(componentId);
   const region = useRef<HTMLElement>(null);
   const actualScale = useRef(1);
@@ -298,10 +342,26 @@ export function Preview({
     sizes.find((size) => size.name === pickedName) ?? sizes[0] ?? undefined;
   const wireId = evaluated?.render_error_wire;
   const hasWireError = wireId != null;
-  const html = useMemo(
-    () => (hasWireError ? "" : toHtml(evaluated?.rendered)),
-    [evaluated, hasWireError],
-  );
+  const { html, bindings } = useMemo(() => {
+    const bindings: Bindings = new Map();
+    return {
+      html: hasWireError ? "" : toHtml(evaluated?.rendered, bindings),
+      bindings,
+    };
+  }, [evaluated, hasWireError]);
+  function handleAction(id: string, event: PreviewEvent, value: StateValue) {
+    const action = bindings.get(id)?.[event];
+    if (!action) return;
+    setSession((previous) => {
+      if (previous.component !== componentId) return previous;
+      const current = previous.values ?? {};
+      const values = applyPreviewAction(current, action, value);
+      if (current === values) return previous;
+      return Object.keys(values).length
+        ? { component: componentId, values }
+        : { component: componentId };
+    });
+  }
   const wire = hasWireError
     ? graph?.wires.find((each) => each.id === wireId)
     : undefined;
@@ -349,6 +409,7 @@ export function Preview({
             centerRequest={centerRequest}
             onZoomChange={setZoom}
             onScaleChange={reportScale}
+            onAction={handleAction}
           />
         ) : hasWireError || errorNode !== undefined ? (
           <>

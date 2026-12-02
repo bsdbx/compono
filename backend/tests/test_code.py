@@ -8,6 +8,7 @@ from pydantic import JsonValue
 
 from compono.code import CodeError, component_name, generate
 from compono.graph.evaluate import evaluate
+from compono.graph.interaction import Runtime, Update
 from compono.graph.library import component_type, with_components
 from compono.graph.model import Graph, ObjectField
 from compono.graph.node_types import (
@@ -531,6 +532,128 @@ def test_a_runtime_tag_uses_the_attributes_and_children_for_that_tag() -> None:
     assert '["br", "hr", "img"].includes(Tag) ? null' in written
     assert "{label}" in written
     assert "<strong>Badge</strong>" in written
+
+
+def test_a_reusable_component_exports_an_element_prop_with_svg_attributes() -> None:
+    target = uuid4()
+    kind = component_type(target)
+    button_id = uuid4()
+    button: dict[str, object] = {
+        "nodes": [
+            node("input", "component-input"),
+            node(
+                "button",
+                "element",
+                values={"tag": "button", "type": "button"},
+                groups={"children": ["icon"]},
+            ),
+            node("output", "component-output"),
+        ],
+        "props": [prop("icon", "icon", {"kind": "element"})],
+        "wires": [
+            wire("icon", "input.icon", "button.children/icon"),
+            wire("render", "button.element", "output.render"),
+        ],
+    }
+    types = with_components(NODE_TYPES, [(target, "IconButton", button)], button_id)
+    nodes = [
+        node("input", "component-input"),
+        node(
+            "icon",
+            "svg-element",
+            properties={"aria-hidden": True},
+            groups={"children": ["line"]},
+        ),
+        node(
+            "line",
+            "svg-element",
+            values={
+                "tag": "path",
+                "d": "M0 12h24",
+                "stroke": "currentColor",
+                "stroke-linecap": "round",
+            },
+        ),
+        node("button", kind),
+        node("output", "component-output"),
+    ]
+    wires = [
+        wire("width", "input.width", "line.stroke-width"),
+        wire("line", "line.element", "icon.children/line"),
+        wire("icon", "icon.element", "button.icon"),
+        wire("render", "button.element", "output.render"),
+    ]
+    props = [prop("width", "lineWidth", {"kind": "number"}, default=1.5)]
+    stored: dict[str, JsonValue] = {"nodes": nodes, "wires": wires, "props": props}
+    graph = Graph.model_validate(stored)
+    evaluation = evaluate(graph, types)
+    result = evaluation.nodes["button"]
+    assert not evaluation.wires
+    assert result.sockets.inputs[0].wire_only
+    element = result.outputs["element"]
+    assert isinstance(element, Element) and element.tag == "button"
+    assert isinstance(svg := element.children[0], Element) and svg.tag == "svg"
+    assert isinstance(line := svg.children[0], Element)
+    assert ("stroke-width", 1.5) in line.attributes
+
+    written = generate(graph, types, "IconExample").code
+    assert "function IconExample({ lineWidth = 1.5 })" in written
+    assert '<button type="button">' in written
+    assert '<svg viewBox="0 0 24 24"' in written
+    assert 'strokeWidth={lineWidth} strokeLinecap="round"' in written
+    assert 'aria-hidden="true"' in written
+
+
+def test_reused_interactive_components_have_separate_preview_and_export_state() -> None:
+    button_id = uuid4()
+    kind = component_type(button_id)
+    button: dict[str, object] = {
+        "nodes": [
+            node("open", "state"),
+            node("toggle", "update-state", values={"mode": "Toggle"}),
+            node(
+                "button", "element", values={"tag": "button"}, exposed=["aria-pressed"]
+            ),
+            node("out", "component-output"),
+        ],
+        "wires": [
+            wire("target", "open.state", "toggle.state"),
+            wire("click", "toggle.action", "button.on-click"),
+            wire("pressed", "open.value", "button.aria-pressed"),
+            wire("render", "button.element", "out.render"),
+        ],
+    }
+    types = with_components(NODE_TYPES, [(button_id, "ToggleButton", button)], uuid4())
+    stored: dict[str, JsonValue] = {
+        "nodes": [
+            node("first", kind),
+            node("second", kind),
+            node("both", "fragment", groups={"children": ["first", "second"]}),
+            node("out", "component-output"),
+        ],
+        "wires": [
+            wire("first", "first.element", "both.children/first"),
+            wire("second", "second.element", "both.children/second"),
+            wire("render", "both.element", "out.render"),
+        ],
+    }
+    graph = Graph.model_validate(stored)
+    evaluation = evaluate(graph, types, runtime=Runtime({'["first","open"]': True}))
+    first, second = (
+        evaluation.nodes[name].outputs["element"] for name in ("first", "second")
+    )
+    assert isinstance(first, Element) and isinstance(second, Element)
+    assert first.attributes == (("aria-pressed", "true"),)
+    assert second.attributes == (("aria-pressed", "false"),)
+    event, action = first.actions[0]
+    assert event == "click" and isinstance(action, Update)
+    assert action.state.id == '["first","open"]'
+
+    written = generate(graph, types, "TogglePair").code
+    assert 'import { useState } from "react";' in written
+    assert written.count("onClick={") == 2
+    assert 'JSON.stringify(["first", "open"])' in written
+    assert 'JSON.stringify(["second", "open"])' in written
 
 
 def test_a_fragment_with_a_key_imports_fragment() -> None:

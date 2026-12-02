@@ -3,8 +3,8 @@
 from collections.abc import Mapping
 from typing import Final
 
+from compono.graph.interaction import Emit, Update
 from compono.graph.node_types import (
-    Choose,
     Code,
     CodeContext,
     EvaluateContext,
@@ -20,19 +20,33 @@ from compono.graph.node_types import (
     SocketsContext,
     boolean,
     expression,
+    js_of,
     known,
     number,
     text,
 )
 from compono.graph.sockets import (
+    ActionType,
     BooleanType,
     ChoiceType,
     ElementType,
     NumberType,
     TextType,
-    accepts,
 )
-from compono.graph.values import Element, Value
+from compono.graph.values import AttributeValue, Element, Value
+from compono.nodes._markup import (
+    TaggedAttribute,
+    aria_flag,
+    aria_flag_code,
+    attributes_of,
+    element_children,
+    input_code,
+    jsx_children,
+    optional_text,
+    selected_tag,
+    tagged_code,
+    text_code,
+)
 
 TAGS: Final = (
     "div",
@@ -63,6 +77,29 @@ TAGS: Final = (
     "label",
     "hr",
     "br",
+    "figure",
+    "figcaption",
+    "blockquote",
+    "code",
+    "kbd",
+    "pre",
+    "mark",
+    "dl",
+    "dt",
+    "dd",
+    "table",
+    "caption",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "form",
+    "fieldset",
+    "legend",
+    "details",
+    "summary",
 )
 
 # Tags that can't have text or children
@@ -105,31 +142,67 @@ SRC: Final = Input("src", "Src", LINK, "")
 ALT: Final = Input("alt", "Alt", TEXT, "")
 CONTENT: Final = Input("text", "Text", TEXT, "")
 CHILDREN: Final = Group("children", "Children", ELEMENT, before="class")
+EVENTS: Final = {
+    "click": (
+        "button",
+        Input("on-click", "On Click", ActionType(), wire_only=True),
+        "onClick",
+    ),
+    "submit": (
+        "form",
+        Input("on-submit", "On Submit", ActionType(), wire_only=True),
+        "onSubmit",
+    ),
+}
 
-
-def _tag(context: SocketsContext) -> str:
-    """The tag used in the preview, falling back to the node's own tag."""
-    wired_type = context.wired.get("tag")
-    wired_value = context.wired_values.get("tag")
-    if (
-        isinstance(wired_value, str)
-        and wired_value in TAGS
-        and wired_type is not None
-        and (isinstance(wired_type, ChoiceType) or accepts(TAG, wired_type))
-    ):
-        return wired_value
-
-    typed = context.typed.get("tag")
-    return typed if isinstance(typed, str) else "div"
+TAG_ATTRIBUTES: Final = (
+    TaggedAttribute(Input("for", "For", TEXT), ("label",)),
+    TaggedAttribute(
+        Input("type", "Type", ChoiceType(options=("button", "submit", "reset"))),
+        ("button",),
+    ),
+    TaggedAttribute(
+        Input("disabled", "Disabled", BooleanType(), False), ("button", "fieldset")
+    ),
+    TaggedAttribute(Input("open", "Open", BooleanType(), False), ("details",)),
+    TaggedAttribute(Input("name", "Group name", TEXT), ("details",)),
+    TaggedAttribute(
+        Input(
+            "scope", "Scope", ChoiceType(options=("col", "row", "colgroup", "rowgroup"))
+        ),
+        ("th",),
+    ),
+    TaggedAttribute(
+        Input("colspan", "Column span", NumberType(integer=True, minimum=1)),
+        ("td", "th"),
+    ),
+    TaggedAttribute(
+        Input("rowspan", "Row span", NumberType(integer=True, minimum=1)), ("td", "th")
+    ),
+)
+ARIA_TEXT: Final = {
+    "aria-label": "Accessible label",
+    "aria-labelledby": "Labelled by",
+    "aria-describedby": "Described by",
+    "aria-controls": "Controls",
+}
+ARIA_FLAGS: Final = {
+    "aria-hidden": "Hide from assistive technology",
+    "aria-expanded": "Expanded",
+    "aria-pressed": "Pressed",
+    "aria-selected": "ARIA selected",
+}
 
 
 def _element_sockets(context: SocketsContext) -> Sockets:
-    tag = _tag(context)
+    tag = selected_tag(context, TAG, "div")
     has_content = tag not in VOID
     conditional = (
         (HREF, tag == "a"),
         (SRC, tag == "img"),
         (ALT, tag == "img"),
+        *((field.socket, tag in field.tags) for field in TAG_ATTRIBUTES),
+        *((socket, tag == required) for required, socket, _ in EVENTS.values()),
         (CONTENT, has_content),
     )
     return Sockets(
@@ -158,18 +231,13 @@ def check_link(link: str, label: str) -> None:
         raise NodeError(f"{label} can't be a {scheme}: link")
 
 
-def _children(values: tuple[Value, ...]) -> tuple[Element, ...]:
-    # A child that is Nothing isn't rendered
-    return tuple(child for child in values if isinstance(child, Element))
-
-
 def _element(context: EvaluateContext) -> Mapping[str, Value]:
     tag = text(context.inputs["tag"])
     # A Choice wired in can be any word
     if tag not in TAGS:
         raise NodeError(f"There's no {tag} tag")
 
-    attributes: list[tuple[str, str | int | bool]] = []
+    attributes: list[tuple[str, AttributeValue]] = []
     for name, label in (("href", "Href"), ("src", "Src")):
         link = text(context.inputs.get(name)).strip()
         if link:
@@ -177,11 +245,16 @@ def _element(context: EvaluateContext) -> Mapping[str, Value]:
             attributes.append((name, link))
     if tag == "img":
         attributes.append(("alt", text(context.inputs.get("alt"))))
+    attributes.extend(attributes_of(context.inputs, TAG_ATTRIBUTES))
 
-    for name in ("id", "title", "role"):
+    for name in ("id", "title", "role", *ARIA_TEXT):
         value = text(context.properties[name])
         if value:
             attributes.append((name, value))
+    for name in ARIA_FLAGS:
+        flag = aria_flag(context.properties[name])
+        if flag is not None:
+            attributes.append((name, flag))
     tab_index = number(context.properties["tabindex"])
     if tab_index is not None:
         attributes.append(("tabindex", int(tab_index)))
@@ -192,7 +265,12 @@ def _element(context: EvaluateContext) -> Mapping[str, Value]:
     content = text(context.inputs.get("text"))
     if content:
         children.append(content)
-    children += _children(context.groups.get("children", ()))
+    children += element_children(context.groups.get("children", ()))
+    actions = tuple(
+        (event, handler)
+        for event, (_, socket, _) in EVENTS.items()
+        if isinstance(handler := context.inputs.get(socket.id), Update | Emit)
+    )
 
     return {
         "element": Element(
@@ -201,70 +279,57 @@ def _element(context: EvaluateContext) -> Mapping[str, Value]:
             attributes=tuple(attributes),
             children=tuple(children),
             key=text(context.properties["key"]),
+            interaction=context.runtime.key(context.node_id)
+            if actions or tag == "details"
+            else "",
+            actions=actions,
         )
     }
-
-
-def _text_code(code: Js) -> str:
-    # Nothing is empty text, so an empty fallback is no fallback
-    return code.code if code.fallback in (None, "") else expression(code)
-
-
-def _optional(code: Code) -> Code:
-    """Text that's left out when it's empty, like an attribute."""
-    if isinstance(code, Js):
-        return Js(f"{_text_code(code)} || undefined")
-
-    return text(known(code)) or None
-
-
-def _renders(row: Code) -> bool:
-    # A child that is Nothing isn't rendered, which React does by itself for an expression
-    match row:
-        case Element() | Js() | Jsx() | Choose():
-            return True
-        case _:
-            return False
-
-
-def _child_elements(rows: tuple[Code, ...]) -> tuple[Code, ...]:
-    return tuple(row for row in rows if _renders(row))
 
 
 def _element_code(context: CodeContext) -> Mapping[str, Code]:
     """The element in JSX, as _element makes it, with the props' expressions where they go."""
     tag = context.inputs["tag"]
 
-    def input_value(name: str) -> Code:
-        if (
-            isinstance(tag, Js)
-            and name not in context.inputs
-            and context.inactive_input
-        ):
-            return context.inactive_input(name)
-        return context.inputs.get(name)
-
-    tag_attributes: list[tuple[str, str, Code]] = []
+    tag_attributes: list[tuple[tuple[str, ...], str, Code]] = []
     for name, required in (("href", "a"), ("src", "img")):
-        link = input_value(name)
+        link = input_code(context, name, tag)
         if isinstance(link, Js):
             tag_attributes.append(
-                (required, name, Js(f"{_text_code(link)}?.trim() || undefined"))
+                ((required,), name, Js(f"{text_code(link)}?.trim() || undefined"))
             )
         elif trimmed := text(known(link)).strip():
             check_link(trimmed, name.capitalize())
-            tag_attributes.append((required, name, trimmed))
-    alt = input_value("alt")
+            tag_attributes.append(((required,), name, trimmed))
+    alt = input_code(context, "alt", tag)
     alt_text = (
         Js(f'({expression(alt)}) ?? ""') if isinstance(alt, Js) else text(known(alt))
     )
-    tag_attributes.append(("img", "alt", alt_text))
+    tag_attributes.append((("img",), "alt", alt_text))
+    tag_attributes.extend(tagged_code(context, TAG_ATTRIBUTES, tag))
+    for event, (required, socket, attribute) in EVENTS.items():
+        action = input_code(context, socket.id, tag)
+        if action is not None:
+            before = "event.preventDefault(); " if event == "submit" else ""
+            tag_attributes.append(
+                (
+                    (required,),
+                    attribute,
+                    Js(
+                        f"((handler) => (event) => {{ {before}handler?.(null); }})({js_of(action)})"
+                    ),
+                )
+            )
     attributes: list[tuple[str, Code]] = [
-        (name, value) for required, name, value in tag_attributes if tag == required
+        (name, value) for tags, name, value in tag_attributes if tag in tags
     ]
     attributes += [
-        (name, _optional(context.properties[name])) for name in ("id", "title", "role")
+        (name, optional_text(context.properties[name]))
+        for name in ("id", "title", "role", *ARIA_TEXT)
     ]
+    attributes.extend(
+        (name, aria_flag_code(context.properties[name])) for name in ARIA_FLAGS
+    )
     tab_index = context.properties["tabindex"]
     if isinstance(tab_index, Js):
         attributes.append(("tabindex", Js(expression(tab_index))))
@@ -288,9 +353,9 @@ def _element_code(context: CodeContext) -> Mapping[str, Code]:
         attributes.append(("hidden", boolean(known(hidden))))
 
     children: list[Code] = []
-    content = input_value("text")
+    content = input_code(context, "text", tag)
     if isinstance(content, Js):
-        children.append(Js(_text_code(content)))
+        children.append(Js(text_code(content)))
     elif text(known(content)):
         children.append(text(known(content)))
     rows = context.groups.get("children", ())
@@ -300,19 +365,20 @@ def _element_code(context: CodeContext) -> Mapping[str, Code]:
         and context.inactive_group
     ):
         rows = context.inactive_group("children")
-    children += _child_elements(rows)
+    children += jsx_children(rows)
 
     class_name = context.inputs["class"]
     return {
         "element": Jsx(
             tag=Js(expression(tag)) if isinstance(tag, Js) else text(known(tag)),
             attributes=(
-                ("key", _optional(context.properties["key"])),
-                ("class", _optional(class_name)),
+                ("key", optional_text(context.properties["key"])),
+                ("class", optional_text(class_name)),
                 *attributes,
             ),
             children=tuple(children),
             tag_attributes=tuple(tag_attributes) if isinstance(tag, Js) else (),
+            childless_tags=tuple(sorted(VOID)) if isinstance(tag, Js) else (),
         )
     }
 
@@ -328,6 +394,8 @@ ELEMENT_NODE: Final = NodeType(
         Property("role", "Role", ChoiceType(options=ROLES), ""),
         Property("tabindex", "Tab index", NumberType(integer=True), None),
         Property("hidden", "Hidden", BooleanType(), False),
+        *(Property(name, label, TEXT, "") for name, label in ARIA_TEXT.items()),
+        *(Property(name, label, BooleanType()) for name, label in ARIA_FLAGS.items()),
     ),
     sockets=_element_sockets,
     evaluate=_element,
@@ -340,7 +408,7 @@ def _fragment(context: EvaluateContext) -> Mapping[str, Value]:
     return {
         "element": Element(
             tag="",
-            children=_children(context.groups["children"]),
+            children=element_children(context.groups["children"]),
             key=text(context.properties["key"]),
         )
     }
@@ -350,8 +418,8 @@ def _fragment_code(context: CodeContext) -> Mapping[str, Code]:
     return {
         "element": Jsx(
             tag="",
-            attributes=(("key", _optional(context.properties["key"])),),
-            children=_child_elements(context.groups["children"]),
+            attributes=(("key", optional_text(context.properties["key"])),),
+            children=jsx_children(context.groups["children"]),
         )
     }
 

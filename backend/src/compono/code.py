@@ -29,9 +29,9 @@ from compono.graph.node_types import (
     object_key,
 )
 from compono.graph.repeats import Zone, zones_of
+from compono.graph.sockets import StateKind
 from compono.graph.values import Element, Value, from_json
 from compono.nodes.component import COMPONENT_INPUT, render_path
-from compono.nodes.elements import VOID
 
 # Words JavaScript keeps for itself, which can't name a prop
 RESERVED: Final = frozenset(
@@ -85,8 +85,19 @@ RESERVED: Final = frozenset(
     }
 )
 
-# HTML attributes that React spells another way
-REACT_NAMES: Final = {"class": "className", "tabindex": "tabIndex"}
+# Attributes that React spells another way
+REACT_NAMES: Final = {
+    "class": "className",
+    "tabindex": "tabIndex",
+    "for": "htmlFor",
+    "colspan": "colSpan",
+    "rowspan": "rowSpan",
+    "autocomplete": "autoComplete",
+    "stroke-width": "strokeWidth",
+    "stroke-linecap": "strokeLinecap",
+    "stroke-linejoin": "strokeLinejoin",
+    "fill-rule": "fillRule",
+}
 
 
 class CodeError(Exception):
@@ -140,6 +151,9 @@ class _Printer:
         self.taken = taken
         self.parent = parent
         self.remaining_items: str | None = None
+        self.use_state: str | None = None
+        self.state_helpers: tuple[str, str] | None = None
+        self.state_declarations: list[str] = []
 
     def _name(self, prefix: str) -> str:
         number = 1
@@ -161,6 +175,32 @@ class _Printer:
         if self.remaining_items is None:
             self.remaining_items = self._name("remainingItems")
         return self.remaining_items
+
+    def state_runtime(self) -> tuple[str, str]:
+        if self.parent is not None:
+            return self.parent.state_runtime()
+        if self.state_helpers is None:
+            self.use_state = self._name("useState")
+            entries = self._name("stateValues")
+            update = self._name("updateStateValues")
+            read = self._name("readState")
+            reference = self._name("stateReference")
+            self.state_helpers = (read, reference)
+            self.state_declarations = [
+                f"  const [{entries}, {update}] = {self.use_state}({{}});",
+                f"  const {read} = (id, kind, initial) => {entries}[id]?.kind === kind ? {entries}[id].value : initial;",
+                f"  const {reference} = (id, kind, initial) => (mode, value) => {update}(previous => {{",
+                "    if (mode === 'reset') {",
+                "      if (!globalThis.Object.hasOwn(previous, id)) return previous;",
+                "      const { [id]: retired, ...rest } = previous; return rest;",
+                "    }",
+                "    const current = previous[id]?.kind === kind ? previous[id].value : initial;",
+                "    const next = mode === 'toggle' ? !current : value;",
+                "    const valid = next === null || (kind === 'boolean' ? typeof next === 'boolean' : kind === 'text' ? typeof next === 'string' : globalThis.Number.isFinite(next) && (kind !== 'integer' || globalThis.Number.isInteger(next)));",
+                "    return valid && !globalThis.Object.is(next, current) ? { ...previous, [id]: { kind, value: next } } : previous;",
+                "  });",
+            ]
+        return self.state_helpers
 
     def compact_fragments(self) -> str:
         if self.parent is not None:
@@ -233,6 +273,12 @@ class _Printer:
 
         return None
 
+    @staticmethod
+    def _is_tag(tag: str, allowed: tuple[str, ...]) -> str:
+        if len(allowed) == 1:
+            return f"{tag} === {literal(allowed[0])}"
+        return f"{json.dumps(allowed)}.includes({tag})"
+
     def lines(self, node: Jsx | Element, indent: str) -> list[str]:
         """The element's lines, each with its indent."""
         jsx = node if isinstance(node, Jsx) else _jsx_of(node)
@@ -247,10 +293,10 @@ class _Printer:
                 self._attribute(
                     name,
                     Js(
-                        f"{tag} === {literal(required)} ? {self.expression_of(value)} : undefined"
+                        f"{self._is_tag(tag, allowed)} ? {self.expression_of(value)} : undefined"
                     ),
                 )
-                for required, name, value in jsx.tag_attributes
+                for allowed, name, value in jsx.tag_attributes
             )
         children = [
             child
@@ -260,13 +306,12 @@ class _Printer:
         if not children:
             return [f"{indent}<{tag}{attributes} />" if tag else f"{indent}<></>"]
 
-        if isinstance(jsx.tag, Js):
-            # A caller can supply a void tag even when the preview has children.
+        if isinstance(jsx.tag, Js) and jsx.childless_tags:
+            # A caller can supply another tag even when the preview has children.
             body = (
                 children[0] if len(children) == 1 else Jsx("", children=tuple(children))
             )
-            void_tags: list[str] = sorted(VOID)
-            is_void = Js(f"{json.dumps(void_tags)}.includes({tag})")
+            is_void = Js(self._is_tag(tag, jsx.childless_tags))
             children = [Choose(is_void, None, body)]
 
         texts = [self._text(child) for child in children]
@@ -348,12 +393,14 @@ class _Generator:
         bindings: Mapping[str, Code] | None = None,
         prop_values: Mapping[str, Value] | None = None,
         active_components: frozenset[str] = frozenset(),
+        path: tuple[Code, ...] = (),
     ) -> None:
         self.graph = graph
         self.node_types = node_types
         self.printer = printer
         self.bindings = bindings
         self.active_components = active_components
+        self.path = path
         self.zones = zones_of(graph.nodes)
         self.scope: tuple[_Generator, Zone, Mapping[str, Code]] | None = None
         self.evaluation: Evaluation = evaluate(
@@ -456,7 +503,11 @@ class _Generator:
         if node_type.component_graph is not None:
             return {
                 COMPONENT_OUTPUT_ID: self._component(
-                    node.type, inputs, result.inputs, self.printer
+                    node.type,
+                    inputs,
+                    result.inputs,
+                    self.printer,
+                    (*self.path, node.id),
                 )
             }
         if node_type.code is None:
@@ -518,11 +569,27 @@ class _Generator:
                     input_sockets=result.sockets.inputs,
                     input_values=result.inputs,
                     node_types=self.node_types,
-                    render_iteration=self._iteration,
+                    render_iteration=lambda kind, bindings, values, key: (
+                        self._iteration(kind, bindings, values, key, node.id)
+                    ),
+                    state_code=lambda kind, value: self._state(node.id, kind, value),
+                    wired_inputs=frozenset(
+                        wire.to.socket for wire in self.wires_into(node.id)
+                    ),
                 )
             )
         except NodeError as error:
             raise CodeError([f"{node_type.name}: {error}"]) from error
+
+    def _state(self, node: str, kind: StateKind, initial: Code) -> tuple[Js, Js]:
+        read, reference = self.printer.state_runtime()
+        path = (
+            "["
+            + ", ".join(self.printer.expression_of(part) for part in (*self.path, node))
+            + "]"
+        )
+        args = f"globalThis.JSON.stringify({path}), {literal(kind)}, {self.printer.expression_of(initial)}"
+        return Js(f"{read}({args})"), Js(f"{reference}({args})", nothing=False)
 
     def _repeat(self, zone: Zone) -> Mapping[str, Code]:
         write = self.printer.expression_of
@@ -552,6 +619,7 @@ class _Generator:
         local.printer = _Printer(self.printer.taken, parent=self.printer)
         local._dynamic = {}
         local._outputs = {}
+        local.path = (*self.path, entry.id, Js(index, nothing=False))
         local.scope = (
             self,
             zone,
@@ -618,6 +686,7 @@ class _Generator:
         bindings: Mapping[str, Code],
         values: Mapping[str, Value],
         printer: _Printer,
+        path: tuple[Code, ...],
     ) -> Code:
         target = self.node_types[kind]
         if kind in self.active_components:
@@ -632,6 +701,7 @@ class _Generator:
             bindings=bindings,
             prop_values=values,
             active_components=self.active_components | {kind},
+            path=path,
         ).rendered()
 
     def _iteration(
@@ -640,9 +710,12 @@ class _Generator:
         bindings: Mapping[str, Code],
         values: Mapping[str, Value],
         key: Js,
+        node: str,
     ) -> tuple[str, str]:
         local = _Printer(self.printer.taken, parent=self.printer)
-        rendered = self._component(kind, bindings, values, local)
+        rendered = self._component(
+            kind, bindings, values, local, (*self.path, node, key)
+        )
         expression = local.expression_of(
             Jsx("", attributes=(("key", key),), children=(rendered,))
         )
@@ -716,12 +789,14 @@ def generate(graph: Graph, node_types: Mapping[str, NodeType], name: str) -> Gen
         for name, alias in (
             ("Fragment", printer.fragment),
             ("createElement", printer.create_element),
+            ("useState", printer.use_state),
         )
         if alias is not None
     )
     lines = [
         *([f'import {{ {imports} }} from "react";', ""] if imports else []),
         head,
+        *printer.state_declarations,
         *(
             [f"  let {printer.remaining_items} = {MAX_ITERATIONS};"]
             if printer.remaining_items

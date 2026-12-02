@@ -137,6 +137,8 @@ html[data-component-dragging] * {
   --socket-element: #8b8ef4;
   --socket-nothing: #52525b;
   --socket-any: #d4d4d8;
+  --socket-state: #d8bcf0;
+  --socket-action: #e3cf78;
   /* On a node: a field, and a group of rows with lines between them */
   --node-field: #18181b;
   --node-group: #0d0d10;

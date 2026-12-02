@@ -1,5 +1,6 @@
 """UTC date construction, arithmetic, and formatting."""
 
+import math
 import re
 from calendar import monthrange
 from collections.abc import Mapping
@@ -8,6 +9,7 @@ from typing import Final, Literal, cast
 
 from babel import Locale, UnknownLocaleError
 from babel.dates import format_date, format_time, get_month_names
+from babel.numbers import format_decimal
 
 from compono.graph.node_types import (
     Code,
@@ -514,4 +516,94 @@ FORMAT_DATE: Final = NodeType(
     code=_format_code,
 )
 
-NODE_TYPES: Final = (DATE, DATE_PART, DATE_MATH, FORMAT_DATE, DATE_DIFFERENCE)
+
+RELATIVE_UNITS: Final = {
+    "Years": ("year", 31_536_000),
+    "Months": ("month", 2_592_000),
+    "Weeks": ("week", 604_800),
+    "Days": ("day", 86_400),
+    "Hours": ("hour", 3_600),
+    "Minutes": ("minute", 60),
+    "Seconds": ("second", 1),
+}
+
+
+def _relative(context: EvaluateContext) -> Mapping[str, Value]:
+    date = _date(context.inputs["date"])
+    reference = _date(context.inputs["reference"])
+    if date is None or reference is None:
+        return {"text": ""}
+    seconds = (date - reference).total_seconds()
+    mode = text(context.inputs["unit"])
+    if mode == "Auto":
+        mode = next(
+            (
+                name
+                for name, (_, size) in RELATIVE_UNITS.items()
+                if abs(seconds) >= size
+            ),
+            "Seconds",
+        )
+    unit, size = RELATIVE_UNITS.get(mode, RELATIVE_UNITS["Seconds"])
+    count = math.floor(abs(seconds) / size + 0.5)
+    locale = _locale(text(context.inputs["locale"]))
+    fields: Mapping[str, Mapping[str, Mapping[str, str]]] = cast(
+        Mapping[str, Mapping[str, Mapping[str, str]]], locale._data["date_fields"]
+    )
+    direction = fields[unit]["past" if seconds < 0 and count else "future"]
+    pattern = direction.get(locale.plural_form(count), direction.get("other", "{0}"))
+    # Intl uses locale-specific grouping for longer quantities.
+    return {
+        "text": pattern.format(format_decimal(count, locale=locale))
+        .replace("\u202f", " ")
+        .replace("\u00a0", " ")
+    }
+
+
+def _relative_code(context: CodeContext) -> Mapping[str, Code]:
+    args = _code_args(context, ("date", "reference", "unit", "locale"))
+    units = literal({name: entry for name, entry in RELATIVE_UNITS.items()})
+    written = (
+        "((value, relativeTo, mode, locale) => { "
+        + JS_READ_DATE
+        + 'const date = read(value), reference = read(relativeTo); if (!date || !reference) return ""; '
+        + f"const units = {units}; const seconds = (date - reference) / 1000; "
+        + 'const [unit, size] = (mode === "Auto" ? globalThis.Object.values(units).find(([, size]) => globalThis.Math.abs(seconds) >= size) : units[mode]) ?? units.Seconds; '
+        + "const count = (seconds < 0 ? -1 : 1) * globalThis.Math.floor(globalThis.Math.abs(seconds) / size + 0.5) || 0; "
+        + f"const fallback = {literal(DEFAULT_LOCALE)}; "
+        + 'const requested = locale?.trim().replaceAll("_", "-").split(/-[a-zA-Z0-9]-/u, 1)[0] || fallback; '
+        + 'const options = {numberingSystem: "latn"}; let formatter; '
+        + "try { formatter = new globalThis.Intl.RelativeTimeFormat(globalThis.Intl.RelativeTimeFormat.supportedLocalesOf(requested)[0] ?? fallback, options); } "
+        + "catch { formatter = new globalThis.Intl.RelativeTimeFormat(fallback, options); } "
+        + f'return formatter.format(count, unit).replace(/[\\u00a0\\u202f]/g, " "); }})({args})'
+    )
+    return {"text": Js(written, nothing=False)}
+
+
+RELATIVE_TIME: Final = NodeType(
+    type="relative-time",
+    name="Relative Time",
+    category=CATEGORY,
+    sockets=lambda _: Sockets(
+        inputs=(
+            Input(
+                "unit", "Unit", ChoiceType(options=("Auto", *RELATIVE_UNITS)), "Auto"
+            ),
+            DATE_IN,
+            Input("reference", "Relative to", DATE_TYPE, wire_only=True),
+            LOCALE,
+        ),
+        outputs=(TEXT_OUT,),
+    ),
+    evaluate=_relative,
+    code=_relative_code,
+)
+
+NODE_TYPES: Final = (
+    DATE,
+    DATE_PART,
+    DATE_MATH,
+    FORMAT_DATE,
+    DATE_DIFFERENCE,
+    RELATIVE_TIME,
+)
