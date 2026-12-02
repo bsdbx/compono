@@ -14,6 +14,27 @@ def _record(value: object) -> dict[str, object]:
     return cast(dict[str, object], value) if isinstance(value, dict) else {}
 
 
+def _without_input_wires(
+    graph: dict[str, object], node_ids: set[str], socket: str
+) -> dict[str, object]:
+    stored = graph.get("wires")
+    if not node_ids or not isinstance(stored, list):
+        return graph
+
+    wires: list[object] = []
+    for wire in cast(list[object], stored):
+        target = _record(_record(wire).get("to"))
+        node_id = target.get("node")
+        if (
+            target.get("socket") == socket
+            and isinstance(node_id, str)
+            and node_id in node_ids
+        ):
+            continue
+        wires.append(wire)
+    return {**graph, "wires": wires}
+
+
 def upgrade_number_presets(graph: dict[str, object]) -> dict[str, object]:
     """Turn a saved Number preset into a value and remove its retired input."""
     stored_nodes = graph.get("nodes")
@@ -49,36 +70,41 @@ def upgrade_number_presets(graph: dict[str, object]) -> dict[str, object]:
     if not numbers:
         return graph
 
-    upgraded = {**graph, "nodes": nodes}
-    stored_wires = graph.get("wires")
-    if isinstance(stored_wires, list):
-        wires: list[object] = []
-        for wire in cast(list[object], stored_wires):
-            target = _record(_record(wire).get("to"))
-            node_id = target.get("node")
-            if (
-                target.get("socket") == "constant"
-                and isinstance(node_id, str)
-                and node_id in numbers
-            ):
-                continue
-            wires.append(wire)
-        upgraded["wires"] = wires
-    return upgraded
+    return _without_input_wires({**graph, "nodes": nodes}, numbers, "constant")
 
 
 def upgrade_graph(graph: dict[str, object]) -> dict[str, object]:
-    """Bring saved node settings up to date without changing canvas metadata."""
+    """Bring saved node settings and retired inputs up to date."""
     graph = upgrade_number_presets(graph)
     stored_nodes = graph.get("nodes")
     if not isinstance(stored_nodes, list):
         return graph
 
+    elements: set[str] = set()
     nodes: list[object] = []
     for stored in cast(list[object], stored_nodes):
         node = _record(stored)
         properties = _record(node.get("properties"))
         kind = node.get("type")
+        if kind == "element":
+            node_id = node.get("id")
+            if isinstance(node_id, str):
+                elements.add(node_id)
+            updated = node.copy()
+            if "lang" in properties:
+                updated["properties"] = {
+                    key: value for key, value in properties.items() if key != "lang"
+                }
+            for key in ("exposed", "propertyOrder"):
+                entries = node.get(key)
+                if isinstance(entries, list):
+                    updated[key] = [
+                        entry
+                        for entry in cast(list[object], entries)
+                        if entry != "lang"
+                    ]
+            nodes.append(updated)
+            continue
         field = "field" if kind == "set-field" else "to" if kind == "convert" else None
         exposed = node.get("exposed")
         legacy_exposed = (
@@ -103,7 +129,7 @@ def upgrade_graph(graph: dict[str, object]) -> dict[str, object]:
         if "to" in legacy_exposed:
             upgraded["exposed"] = [entry for entry in legacy_exposed if entry != "to"]
         nodes.append(upgraded)
-    return {**graph, "nodes": nodes}
+    return _without_input_wires({**graph, "nodes": nodes}, elements, "lang")
 
 
 class Position(BaseModel):
@@ -141,6 +167,8 @@ class Node(BaseModel):
     # The rows of each socket group, in order
     groups: dict[str, list[str]] = {}
     fields: list[ObjectField] = []
+    # ID of the Repeat Input that owns this node.
+    zone: str | None = None
 
 
 class End(BaseModel):

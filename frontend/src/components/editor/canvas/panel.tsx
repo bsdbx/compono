@@ -2,6 +2,7 @@ import { ChevronRight, GripVertical, Plus } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { InputSocket, NodeProperty, Prop } from "@/api/types";
+import { isComponentNode } from "@/components/editor/component-node";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
@@ -9,12 +10,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { groupItemLabel } from "./accepts";
+import { accepts, groupItemLabel, socketTypeName } from "./accepts";
 import { type ChoiceMenu, choiceMenuOf } from "./choice-menus";
 import { defaultInputsOf, socketsOf, useCanvas, wiredChoices } from "./context";
 import { ChoiceField, NumberField, TextField, Toggle } from "./fields";
 import {
   addProp,
+  addRepeatVariable,
   changeProp,
   duplicateProp,
   expose,
@@ -25,6 +27,8 @@ import {
   placeObjectField,
   placeProp,
   placeRow,
+  REPEAT_INPUT,
+  REPEAT_OUTPUT,
   removeObjectField,
   removeProp,
   renameObjectField,
@@ -50,8 +54,7 @@ const FIELD_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
       id: "Unique ID",
       key: "React key",
       title: "Tooltip text",
-      tabindex: "Tab order",
-      lang: "Language code",
+      tabindex: "0 or -1",
       text: "Visible text",
       class: "Tailwind classes",
       href: "Link destination",
@@ -83,6 +86,9 @@ const FIELD_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
     json: { text: '{"title":"Pro"}' },
     date: { text: "YYYY-MM-DD", timestamp: "Unix milliseconds" },
     "format-date": { locale: "en-GB" },
+    range: { end: "Exclusive end" },
+    "get-item": { index: "Starts at 0" },
+    "slice-list": { end: "End of list" },
   };
 
 const KINDS: Readonly<Record<string, string>> = {
@@ -92,6 +98,7 @@ const KINDS: Readonly<Record<string, string>> = {
   choice: "Choice",
   date: "Date",
   object: "Object",
+  list: "List",
   element: "Element",
   slot: "Slot",
   nothing: "Nothing",
@@ -105,6 +112,18 @@ const PROP_TYPES: Readonly<Record<string, SocketType>> = {
   boolean: { kind: "boolean" },
   choice: { kind: "choice", options: [] },
   date: { kind: "date" },
+  object: { kind: "object", fields: {} },
+  list: { kind: "list", item: { kind: "any" } },
+};
+
+const LIST_PROP_ITEMS: Readonly<Record<string, SocketType>> = {
+  any: { kind: "any" },
+  text: { kind: "text" },
+  number: { kind: "number" },
+  integer: { kind: "number", integer: true },
+  boolean: { kind: "boolean" },
+  date: { kind: "date" },
+  object: { kind: "object", fields: {} },
 };
 
 /** A prop's type in a few words, like Number · Integer. */
@@ -117,6 +136,8 @@ function summary(type: SocketType): string {
   if (type.kind === "number" && type.integer) {
     return `${kind} · Integer`;
   }
+
+  if (type.kind === "list") return socketTypeName(type);
 
   return kind;
 }
@@ -503,6 +524,92 @@ function OptionsField({
   );
 }
 
+function fitsDefault(type: SocketType, value: unknown): boolean {
+  if (value === null) return true;
+  switch (type.kind) {
+    case "list":
+      return (
+        Array.isArray(value) &&
+        value.every((item) => fitsDefault(type.item, item))
+      );
+    case "object":
+      return (
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        Object.entries(type.fields).every(([key, field]) => {
+          const item = (value as Record<string, unknown>)[key];
+          return item === undefined || fitsDefault(field, item);
+        })
+      );
+    case "number":
+      return (
+        typeof value === "number" &&
+        Number.isFinite(value) &&
+        (!type.integer || Number.isInteger(value)) &&
+        (type.minimum == null || value >= type.minimum) &&
+        (type.maximum == null || value <= type.maximum)
+      );
+    case "boolean":
+      return typeof value === "boolean";
+    case "choice":
+      return typeof value === "string" && type.options.includes(value);
+    case "date":
+      return typeof value === "string" && !Number.isNaN(Date.parse(value));
+    case "text":
+      return typeof value === "string";
+    default:
+      return true;
+  }
+}
+
+function StructuredDefault({
+  type,
+  value,
+  onChange,
+}: {
+  type: SocketType;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const [invalid, setInvalid] = useState(false);
+  const saved = value == null ? "" : JSON.stringify(value);
+  return (
+    <div className="min-w-0 flex-1">
+      <TextField
+        label="Default JSON"
+        value={draft ?? saved}
+        placeholder={type.kind === "list" ? "[ … ]" : "{ … }"}
+        showLabel={false}
+        className={FIELD}
+        onChange={(source) => {
+          setDraft(source);
+          setInvalid(false);
+        }}
+        onBlur={() => {
+          if (draft === undefined) return;
+          try {
+            const parsed: unknown = draft.trim() ? JSON.parse(draft) : null;
+            if (fitsDefault(type, parsed)) {
+              onChange(parsed);
+              setDraft(undefined);
+              return;
+            }
+          } catch {
+            // Keep the typed text available for correction.
+          }
+          setInvalid(true);
+        }}
+      />
+      {invalid && (
+        <p role="alert" className="mt-1 text-error text-xs">
+          Enter JSON that matches {socketTypeName(type)}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function PropDetails({ prop }: { prop: Prop }) {
   const canvas = useCanvas();
   const type = prop.type as SocketType;
@@ -597,6 +704,30 @@ function PropDetails({ prop }: { prop: Prop }) {
           />
         </Row>
       ) : null}
+      {type.kind === "list" ? (
+        <Row label="Item type">
+          <ChoiceField
+            label="Item type"
+            options={Object.keys(LIST_PROP_ITEMS)}
+            names={{ ...KINDS, integer: "Integer" }}
+            value={
+              type.item.kind === "number" && type.item.integer
+                ? "integer"
+                : (type.item.kind ?? "any")
+            }
+            className={FIELD}
+            onChange={(item) =>
+              change("item", {
+                type: {
+                  kind: "list",
+                  item: LIST_PROP_ITEMS[item] ?? { kind: "any" },
+                },
+                default: null,
+              })
+            }
+          />
+        </Row>
+      ) : null}
       <Row label="Required">
         <Toggle
           label="Required"
@@ -605,21 +736,30 @@ function PropDetails({ prop }: { prop: Prop }) {
         />
       </Row>
       <Row label="Default">
-        <PanelField
-          label="Default"
-          type={
-            type.kind === "choice"
-              ? { ...type, options: ["", ...type.options] }
-              : type
-          }
-          value={prop.default}
-          placeholder="Unset"
-          onChange={(value) =>
-            change("default", {
-              default: value === "" ? null : (value ?? null),
-            })
-          }
-        />
+        {type.kind === "list" || type.kind === "object" ? (
+          <StructuredDefault
+            key={JSON.stringify(type)}
+            type={type}
+            value={prop.default}
+            onChange={(value) => change("default", { default: value })}
+          />
+        ) : (
+          <PanelField
+            label="Default"
+            type={
+              type.kind === "choice"
+                ? { ...type, options: ["", ...type.options] }
+                : type
+            }
+            value={prop.default}
+            placeholder="Unset"
+            onChange={(value) =>
+              change("default", {
+                default: value === "" ? null : (value ?? null),
+              })
+            }
+          />
+        )}
       </Row>
       <Row label="Description">
         <TextField
@@ -780,6 +920,7 @@ function ObjectFields({
 }) {
   const canvas = useCanvas();
   const entries = node.fields ?? [];
+  const repeat = node.type === REPEAT_INPUT;
   const sockets = canvas.evaluated.get(node.id)?.sockets.inputs;
   const fields = entries.map((field): PropertyRow => {
     const type =
@@ -796,7 +937,7 @@ function ObjectFields({
       id: field.id,
       label: field.name,
       menu: `object-field:${field.id}`,
-      renameLabel: "Field name",
+      renameLabel: repeat ? "Variable name" : "Field name",
       validateName: (name) =>
         Boolean(name.trim()) &&
         !entries.some(
@@ -817,11 +958,162 @@ function ObjectFields({
     <PropertyList
       fields={fields}
       activeMenu={menuOn}
-      label="Object field order"
+      label={repeat ? "Repeat variable order" : "Object field order"}
       onPlace={(row, before) =>
         canvas.edit((graph) => placeObjectField(graph, node.id, row, before))
       }
     />
+  );
+}
+
+const REPEAT_TYPES: Readonly<Record<string, SocketType>> = {
+  element: { kind: "element" },
+  number: { kind: "number" },
+  integer: { kind: "number", integer: true },
+  text: { kind: "text" },
+  boolean: { kind: "boolean" },
+  list: { kind: "list", item: { kind: "any" } },
+  object: { kind: "object", fields: {} },
+  date: { kind: "date" },
+  any: { kind: "any" },
+};
+
+function RepeatVariables({
+  node,
+  menuOn,
+}: {
+  node: GraphNode;
+  menuOn: string | undefined;
+}) {
+  const canvas = useCanvas();
+  return (
+    <section aria-label="Repeat variables" className="px-3.5 pt-3.5 pb-2">
+      <ObjectFields node={node} menuOn={menuOn} />
+      <div className="mt-2">
+        <ChoiceField
+          label="Add variable"
+          value=""
+          options={Object.keys(REPEAT_TYPES)}
+          names={{ ...KINDS, "": "Add variable", integer: "Integer" }}
+          menu={{ search: "Search variable types" }}
+          className={FIELD}
+          onChange={(kind) => {
+            const type = REPEAT_TYPES[kind];
+            if (type)
+              canvas.edit((graph) => addRepeatVariable(graph, node.id, type));
+          }}
+        />
+      </div>
+    </section>
+  );
+}
+
+function LoopSettings({ node }: { node: GraphNode }) {
+  const canvas = useCanvas();
+  const components = [...canvas.nodeTypes.values()].filter((each) =>
+    isComponentNode(each.type),
+  );
+  const selected = String(node.properties.component ?? "");
+  const component = components.find((each) => each.type === selected);
+  const list = socketsOf(canvas, node.id, node.type).inputs.find(
+    (input) => input.id === "list",
+  )?.type;
+  const item: SocketType = list?.kind === "list" ? list.item : { kind: "any" };
+  const fields = item.kind === "object" ? Object.entries(item.fields) : [];
+  const keys = fields.filter(
+    ([, type]) =>
+      type.kind === "number" || type.kind === "text" || type.kind === "choice",
+  );
+  const sources: { id: string; label: string; type: SocketType }[] = [
+    { id: "item", label: "Item", type: item },
+    { id: "index", label: "Index", type: { kind: "number", integer: true } },
+    ...fields.map(([name, type]) => ({
+      id: `field:${name}`,
+      label: name,
+      type,
+    })),
+  ];
+  const stored = node.properties.bindings;
+  const bindings =
+    stored && typeof stored === "object" && !Array.isArray(stored)
+      ? (stored as Record<string, unknown>)
+      : {};
+  return (
+    <section aria-label="For Each settings" className="px-3.5 pt-3.5 pb-2">
+      <Row label="Component">
+        <ChoiceField
+          label="Component"
+          value={selected}
+          options={components.map((each) => each.type)}
+          names={{
+            [selected]: "Unavailable component",
+            ...Object.fromEntries(
+              components.map((each) => [each.type, each.name]),
+            ),
+            "": "Choose component",
+          }}
+          menu={{ optional: true, search: "Search components" }}
+          className={FIELD}
+          onChange={(value) =>
+            canvas.edit((graph) =>
+              setProperty(
+                setProperty(graph, node.id, "component", value),
+                node.id,
+                "bindings",
+                {},
+              ),
+            )
+          }
+        />
+      </Row>
+      {keys.length > 0 && (
+        <Row label="Key field">
+          <ChoiceField
+            label="Key field"
+            value={String(node.properties.key_field ?? "")}
+            options={keys.map(([name]) => name)}
+            names={{ "": "Index" }}
+            menu={{ optional: true, search: "Search fields" }}
+            className={FIELD}
+            onChange={(value) =>
+              canvas.edit((graph) =>
+                setProperty(graph, node.id, "key_field", value),
+              )
+            }
+          />
+        </Row>
+      )}
+      {component?.sockets.inputs.map((prop) => {
+        const compatible = sources.filter((source) =>
+          accepts(prop.type, source.type),
+        );
+        return (
+          <Row key={prop.id} label={prop.label}>
+            <ChoiceField
+              label={prop.label}
+              value={String(bindings[prop.id] ?? "")}
+              options={compatible.map((source) => source.id)}
+              names={{
+                "": "Default",
+                ...Object.fromEntries(
+                  compatible.map((source) => [source.id, source.label]),
+                ),
+              }}
+              menu={{ optional: true, search: "Search bindings" }}
+              className={FIELD}
+              onChange={(value) =>
+                canvas.edit((graph) =>
+                  setProperty(graph, node.id, "bindings", {
+                    ...bindings,
+                    [prop.id]: value,
+                  }),
+                )
+              }
+            />
+          </Row>
+        );
+      })}
+    </section>
   );
 }
 
@@ -880,6 +1172,14 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
   }
 
   const id = node.id;
+  const variables =
+    node.type === REPEAT_INPUT
+      ? node
+      : node.type === REPEAT_OUTPUT
+        ? canvas.graph.nodes.find(
+            (entry) => entry.id === node.zone && entry.type === REPEAT_INPUT,
+          )
+        : undefined;
   const incoming = canvas.graph.wires.filter((wire) => wire.to.node === id);
   const wired = new Set(incoming.map((wire) => wire.to.socket));
   const accepted = new Set(
@@ -887,9 +1187,9 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
       .filter((wire) => !canvas.refused.has(wire.id))
       .map((wire) => wire.to.socket),
   );
-  const properties = nodeType.properties.toSorted(
-    (a, b) => Number(b.on_node) - Number(a.on_node),
-  );
+  const properties = (
+    node.type === "for-each" ? [] : nodeType.properties
+  ).toSorted((a, b) => Number(b.on_node) - Number(a.on_node));
   const hints = FIELD_HINTS[node.type];
   const defaults = node.type === "object" ? [] : defaultInputsOf(canvas, node);
   const groups = socketsOf(canvas, id, node.type).groups;
@@ -1068,7 +1368,9 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
           className={MENU_ITEM}
           variant="destructive"
           onSelect={() =>
-            canvas.edit((graph) => removeObjectField(graph, id, target))
+            canvas.edit((graph) =>
+              removeObjectField(graph, variables?.id ?? id, target),
+            )
           }
         >
           Delete
@@ -1154,6 +1456,14 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
           <section aria-label="Object fields" className="px-3.5 pt-3.5 pb-3">
             <ObjectFields key={id} node={node} menuOn={menu?.on} />
           </section>
+        )}
+        {node.type === "for-each" && <LoopSettings node={node} />}
+        {variables && (
+          <RepeatVariables
+            key={variables.id}
+            node={variables}
+            menuOn={menu?.on}
+          />
         )}
         {fields.length > 0 ? (
           <section aria-label="Properties" className="px-3.5 pt-2.5 pb-3">

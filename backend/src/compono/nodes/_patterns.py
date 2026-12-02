@@ -62,10 +62,28 @@ PATTERN_ERROR: Final = "Invalid or unsupported pattern"
 REPLACE_ERROR: Final = f"Replace can produce up to {MAX_TEXT} characters"
 
 _TOKENS: Final = re.compile(
-    r"\\(?:u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})|x[0-9a-fA-F]{2}|[\s\S])|\(\?|[.\[\]]"
+    r"\\u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|"
+    r"\\(?:u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})|x[0-9a-fA-F]{2}|[\s\S])|"
+    r"\[\^?\]|\(\?|[.\[\]]"
 )
-_ESCAPES: Final = frozenset(r"\dDwWbBfnrtv^$.*+?()[]{}|/")
+_ESCAPES: Final = frozenset(r"\dDsSwWbBfnrtv^$.*+?()[]{}|/")
 _SPACES: Final = "".join(rf"\x{{{ord(char):x}}}" for char in JS_WHITESPACE)
+_ALL_CHARACTERS: Final = r"\x{0}-\x{10ffff}"
+
+_JS_PATTERN_COMPILER: Final = (
+    "const compilePattern = (pattern, flags) => { "
+    f"const invalid = () => {{ throw new SyntaxError({literal(PATTERN_ERROR)}); }}; "
+    "let inClass = false; "
+    f'for (const match of pattern.matchAll(new globalThis.RegExp({literal(_TOKENS.pattern)}, "gu"))) {{ '
+    "const token = match[0]; "
+    'if (token === "[") inClass = true; '
+    'else if (token === "]" || token === "[]" || token === "[^]") inClass = false; '
+    'else if (token === "(?" && !inClass && pattern[match.index + 2] !== ":") invalid(); '
+    r'else if (token.length === 2 && token[0] === "\\" '
+    f"&& !{literal(''.join(sorted(_ESCAPES)))}.includes(token[1]) "
+    '&& !(inClass && token[1] === "-")) invalid(); } '
+    "try { return new globalThis.RegExp(pattern, flags); } catch { return invalid(); } }; "
+)
 
 
 def _nonspace_ranges() -> str:
@@ -88,6 +106,11 @@ def _re2_pattern(pattern: str) -> str:
         nonlocal in_class
         token = match[0]
         match token:
+            case "[]" | "[^]":
+                if in_class:
+                    in_class = False
+                    return r"\[" + token[1:]
+                return f"[{'^' if token == '[]' else ''}{_ALL_CHARACTERS}]"
             case "[":
                 if in_class:
                     return r"\["
@@ -104,6 +127,10 @@ def _re2_pattern(pattern: str) -> str:
                 return chars if in_class else f"[{chars}]"
             case r"\b" if in_class:
                 return r"\x08"
+            case _ if token.startswith(r"\u") and token[6:8] == r"\u":
+                high, low = int(token[2:6], 16), int(token[8:], 16)
+                point = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                return rf"\x{{{point:x}}}"
             case _ if token.startswith(r"\u") and len(token) > 2:
                 return r"\x{" + token[2:].strip("{}") + "}"
             case _ if token.startswith("\\"):
@@ -151,7 +178,7 @@ def _pattern_code(context: CodeContext) -> Mapping[str, Code]:
         '((value, pattern, mode) => { value ??= ""; pattern ??= ""; '
         f"if ([...value].length > {MAX_TEXT}) throw new RangeError({literal(TEXT_ERROR)}); "
         f"if ([...pattern].length > {MAX_PATTERN}) throw new RangeError({literal(PATTERN_SIZE_ERROR)}); "
-        'const match = new globalThis.RegExp(pattern, "u").exec(value); '
+        f'{_JS_PATTERN_COMPILER}const match = compilePattern(pattern, "u").exec(value); '
         'return mode === "First match" ? (match?.[0] ?? null) : match !== null; '
         f"}})({source}, {pattern}, {js_of(mode)})"
     )
@@ -246,7 +273,7 @@ def _replace_code(context: CodeContext) -> Mapping[str, Code]:
         'if (find === "") return value; '
         'if (mode === "Pattern" && '
         f"[...find].length > {MAX_PATTERN}) throw new RangeError({literal(PATTERN_SIZE_ERROR)}); "
-        'const search = mode === "Pattern" ? new globalThis.RegExp(find, all ? "gu" : "u") : find; '
+        f'{_JS_PATTERN_COMPILER}const search = mode === "Pattern" ? compilePattern(find, all ? "gu" : "u") : find; '
         "const replacementLength = [...replacement].length; "
         "const substitute = (matched) => { size += replacementLength - [...matched].length; "
         f"if (size > {MAX_TEXT}) "

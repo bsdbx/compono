@@ -100,6 +100,11 @@ TEXT: Final = TextType()
 LINK: Final = TextType(link=True)
 ELEMENT: Final = ElementType()
 TAG: Final = ChoiceType(options=TAGS)
+HREF: Final = Input("href", "Href", LINK, "")
+SRC: Final = Input("src", "Src", LINK, "")
+ALT: Final = Input("alt", "Alt", TEXT, "")
+CONTENT: Final = Input("text", "Text", TEXT, "")
+CHILDREN: Final = Group("children", "Children", ELEMENT, before="class")
 
 
 def _tag(context: SocketsContext) -> str:
@@ -120,22 +125,23 @@ def _tag(context: SocketsContext) -> str:
 
 def _element_sockets(context: SocketsContext) -> Sockets:
     tag = _tag(context)
-    inputs = [Input("tag", "Tag", TAG, "div")]
-    if tag == "a":
-        inputs.append(Input("href", "Href", LINK, ""))
-    if tag == "img":
-        inputs += [Input("src", "Src", LINK, ""), Input("alt", "Alt", TEXT, "")]
-
-    groups: tuple[Group, ...] = ()
-    if tag not in VOID:
-        inputs.append(Input("text", "Text", TEXT, ""))
-        groups = (Group("children", "Children", ELEMENT, before="class"),)
-    inputs.append(Input("class", "Class name", TEXT, ""))
-
+    has_content = tag not in VOID
+    conditional = (
+        (HREF, tag == "a"),
+        (SRC, tag == "img"),
+        (ALT, tag == "img"),
+        (CONTENT, has_content),
+    )
     return Sockets(
-        inputs=tuple(inputs),
-        groups=groups,
+        inputs=(
+            Input("tag", "Tag", TAG, "div"),
+            *(socket for socket, active in conditional if active),
+            Input("class", "Class name", TEXT, ""),
+        ),
+        groups=(CHILDREN,) if has_content else (),
         outputs=(Output("element", "Element", ELEMENT),),
+        inactive_inputs=tuple(socket for socket, active in conditional if not active),
+        inactive_groups=() if has_content else (CHILDREN,),
     )
 
 
@@ -169,11 +175,10 @@ def _element(context: EvaluateContext) -> Mapping[str, Value]:
         if link:
             check_link(link, label)
             attributes.append((name, link))
-    alt = text(context.inputs.get("alt"))
-    if alt:
-        attributes.append(("alt", alt))
+    if tag == "img":
+        attributes.append(("alt", text(context.inputs.get("alt"))))
 
-    for name in ("id", "title", "role", "lang"):
+    for name in ("id", "title", "role"):
         value = text(context.properties[name])
         if value:
             attributes.append((name, value))
@@ -228,17 +233,37 @@ def _child_elements(rows: tuple[Code, ...]) -> tuple[Code, ...]:
 
 def _element_code(context: CodeContext) -> Mapping[str, Code]:
     """The element in JSX, as _element makes it, with the props' expressions where they go."""
-    attributes: list[tuple[str, Code]] = []
-    for name in ("href", "src"):
-        link = context.inputs.get(name)
+    tag = context.inputs["tag"]
+
+    def input_value(name: str) -> Code:
+        if (
+            isinstance(tag, Js)
+            and name not in context.inputs
+            and context.inactive_input
+        ):
+            return context.inactive_input(name)
+        return context.inputs.get(name)
+
+    tag_attributes: list[tuple[str, str, Code]] = []
+    for name, required in (("href", "a"), ("src", "img")):
+        link = input_value(name)
         if isinstance(link, Js):
-            attributes.append((name, Js(f"{_text_code(link)}?.trim() || undefined")))
-        else:
-            attributes.append((name, text(known(link)).strip() or None))
-    attributes.append(("alt", _optional(context.inputs.get("alt"))))
+            tag_attributes.append(
+                (required, name, Js(f"{_text_code(link)}?.trim() || undefined"))
+            )
+        elif trimmed := text(known(link)).strip():
+            check_link(trimmed, name.capitalize())
+            tag_attributes.append((required, name, trimmed))
+    alt = input_value("alt")
+    alt_text = (
+        Js(f'({expression(alt)}) ?? ""') if isinstance(alt, Js) else text(known(alt))
+    )
+    tag_attributes.append(("img", "alt", alt_text))
+    attributes: list[tuple[str, Code]] = [
+        (name, value) for required, name, value in tag_attributes if tag == required
+    ]
     attributes += [
-        (name, _optional(context.properties[name]))
-        for name in ("id", "title", "role", "lang")
+        (name, _optional(context.properties[name])) for name in ("id", "title", "role")
     ]
     tab_index = context.properties["tabindex"]
     if isinstance(tab_index, Js):
@@ -263,14 +288,20 @@ def _element_code(context: CodeContext) -> Mapping[str, Code]:
         attributes.append(("hidden", boolean(known(hidden))))
 
     children: list[Code] = []
-    content = context.inputs.get("text")
+    content = input_value("text")
     if isinstance(content, Js):
         children.append(Js(_text_code(content)))
     elif text(known(content)):
         children.append(text(known(content)))
-    children += _child_elements(context.groups.get("children", ()))
+    rows = context.groups.get("children", ())
+    if (
+        isinstance(tag, Js)
+        and "children" not in context.groups
+        and context.inactive_group
+    ):
+        rows = context.inactive_group("children")
+    children += _child_elements(rows)
 
-    tag = context.inputs["tag"]
     class_name = context.inputs["class"]
     return {
         "element": Jsx(
@@ -281,6 +312,7 @@ def _element_code(context: CodeContext) -> Mapping[str, Code]:
                 *attributes,
             ),
             children=tuple(children),
+            tag_attributes=tuple(tag_attributes) if isinstance(tag, Js) else (),
         )
     }
 
@@ -295,7 +327,6 @@ ELEMENT_NODE: Final = NodeType(
         Property("title", "Title", TEXT, ""),
         Property("role", "Role", ChoiceType(options=ROLES), ""),
         Property("tabindex", "Tab index", NumberType(integer=True), None),
-        Property("lang", "Lang", TEXT, ""),
         Property("hidden", "Hidden", BooleanType(), False),
     ),
     sockets=_element_sockets,

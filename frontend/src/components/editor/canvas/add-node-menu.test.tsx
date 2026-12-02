@@ -92,3 +92,39 @@ test("adding Join from a text wire connects it as an item", () => {
     expect.objectContaining({ nodeType: join, input: "items/+" }),
   );
 });
+
+test("a contextual List input uses a rounded square in the incoming item color", () => {
+  const getItem: NodeTypeInfo = {
+    ...text,
+    type: "get-item",
+    name: "Get Item",
+    category: "Lists",
+    sockets: {
+      inputs: [
+        {
+          id: "list",
+          label: "List",
+          type: { kind: "list", item: { kind: "any" } },
+          default: null,
+        },
+      ],
+      groups: [],
+      outputs: [],
+    },
+  };
+  render(
+    <AddNodeMenu
+      x={0}
+      y={0}
+      nodeTypes={[getItem]}
+      from={{ kind: "list", item: { kind: "element" } }}
+      unavailable={new Set()}
+      onChoose={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const option = screen.getByRole("menuitem", { name: /Get Item\s*List/ });
+  const mark = option.querySelector<HTMLElement>('[aria-hidden="true"]');
+  expect(mark).toHaveClass("rounded-[2px]");
+  expect(mark?.style.background).toBe("var(--socket-element)");
+});

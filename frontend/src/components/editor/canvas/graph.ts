@@ -1,8 +1,10 @@
 import type { ObjectField, Prop, SocketTypeOutput, Wire } from "@/api/types";
-import { nodeName, nodeWidth } from "./node-size";
+import { NODE_DEFAULT_WIDTH, nodeName, nodeWidth } from "./node-size";
 
 export type SocketType = SocketTypeOutput;
 export const OBJECT_FIELD_SOCKET = "field:new";
+export const REPEAT_INPUT = "repeat-input";
+export const REPEAT_OUTPUT = "repeat-output";
 
 export type XY = { x: number; y: number };
 
@@ -28,6 +30,7 @@ export type GraphNode = {
   propertyOrder?: string[];
   groups: Record<string, string[]>;
   fields?: ObjectField[];
+  zone?: string;
 };
 
 /** A component's graph, as stored: format 1. */
@@ -89,6 +92,7 @@ export function readGraph(stored: Record<string, unknown>): Graph {
         ...(unexposed.length ? { unexposed } : {}),
         ...(propertyOrder.length ? { propertyOrder } : {}),
         ...(fields.length ? { fields } : {}),
+        ...(typeof node.zone === "string" ? { zone: node.zone } : {}),
         groups: Object.fromEntries(
           Object.entries(object(node.groups)).map(([group, rows]) => [
             group,
@@ -242,13 +246,111 @@ export function newNode(
   };
 }
 
+export function newRepeatZone(position: XY): [GraphNode, GraphNode] {
+  const entry = newNode(REPEAT_INPUT, position);
+  entry.fields = [
+    { id: crypto.randomUUID(), name: "Result", type: { kind: "element" } },
+  ];
+  const exit = newNode(REPEAT_OUTPUT, { x: position.x + 610, y: position.y });
+  exit.zone = entry.id;
+  return [entry, exit];
+}
+
+export function repeatZones(nodes: readonly GraphNode[]) {
+  const entries = new Map(
+    nodes
+      .filter((node) => node.type === REPEAT_INPUT)
+      .map((node) => [node.id, node]),
+  );
+  return nodes.flatMap((exit) => {
+    if (exit.type !== REPEAT_OUTPUT || exit.zone === undefined) return [];
+    const entry = entries.get(exit.zone);
+    return entry ? [{ entry, exit }] : [];
+  });
+}
+
+export function repeatBounds(entry: GraphNode, exit: GraphNode) {
+  const left = Math.min(entry.position.x, exit.position.x) - 20;
+  const right =
+    Math.max(
+      entry.position.x + (entry.width ?? NODE_DEFAULT_WIDTH),
+      exit.position.x + (exit.width ?? NODE_DEFAULT_WIDTH),
+    ) + 20;
+  const top = Math.min(entry.position.y, exit.position.y) - 56;
+  const bottom = Math.max(entry.position.y, exit.position.y) + 320;
+  return { left, right, top, bottom };
+}
+
+export function placeInZones(
+  graph: Graph,
+  moved: ReadonlyMap<string, XY>,
+): Graph {
+  const placed = moveNodes(graph, moved);
+  const zones = repeatZones(placed.nodes);
+  if (zones.length === 0) return placed;
+  return {
+    ...placed,
+    nodes: placed.nodes.map((node) => {
+      if (
+        !moved.has(node.id) ||
+        node.type === REPEAT_INPUT ||
+        node.type === REPEAT_OUTPUT ||
+        node.type === "component-input" ||
+        node.type === "component-output"
+      )
+        return node;
+      const x = node.position.x + (node.width ?? NODE_DEFAULT_WIDTH) / 2;
+      const y = node.position.y + 40;
+      const match = zones.find(({ entry, exit }) => {
+        const bounds = repeatBounds(entry, exit);
+        return (
+          x > bounds.left &&
+          x < bounds.right &&
+          y > bounds.top &&
+          y < bounds.bottom
+        );
+      });
+      const { zone, ...rest } = node;
+      return match ? { ...rest, zone: match.entry.id } : zone ? rest : node;
+    }),
+  };
+}
+
+export function crossesRepeatZone(
+  graph: Graph,
+  from: string,
+  to: string,
+): boolean {
+  const source = graph.nodes.find((node) => node.id === from);
+  const target = graph.nodes.find((node) => node.id === to);
+  if (!source || !target || source.type === REPEAT_OUTPUT) return false;
+  const zone = source.type === REPEAT_INPUT ? source.id : source.zone;
+  return (
+    zone !== undefined &&
+    zone !== (target.type === REPEAT_INPUT ? undefined : target.zone)
+  );
+}
+
 /** Takes the nodes out, with their wires. */
 export function removeNodes(graph: Graph, ids: ReadonlySet<string>): Graph {
+  const removed = new Set(ids);
+  for (const { entry, exit } of repeatZones(graph.nodes)) {
+    if (removed.has(entry.id) || removed.has(exit.id)) {
+      removed.add(entry.id);
+      removed.add(exit.id);
+    }
+  }
   return {
     ...graph,
-    nodes: graph.nodes.filter((node) => !ids.has(node.id)),
+    nodes: graph.nodes
+      .filter((node) => !removed.has(node.id))
+      .map((node) => {
+        if (!node.zone || !removed.has(node.zone)) return node;
+        const { zone: _, ...rest } = node;
+        return rest;
+      }),
     wires: graph.wires.filter(
-      (wire) => !ids.has(wire.from.node) && !ids.has(wire.to.node),
+      (wire) => !removed.has(wire.from.node) && !removed.has(wire.to.node),
     ),
   };
 }
@@ -280,12 +382,23 @@ export function connect(
   let next = graph;
   let socket = to.socket;
   const drop = groupDrop(socket);
+  const target = graph.nodes.find((node) => node.id === to.node);
+  if (crossesRepeatZone(graph, from.node, to.node)) return graph;
   if (
     socket === OBJECT_FIELD_SOCKET &&
-    graph.nodes.some((node) => node.id === to.node && node.type === "object")
+    (target?.type === "object" ||
+      (target?.type === REPEAT_OUTPUT && target.zone))
   ) {
     socket = crypto.randomUUID();
-    next = addObjectField(next, to.node, socket, sourceType ?? { kind: "any" });
+    const owner =
+      target.type === REPEAT_OUTPUT ? (target.zone ?? to.node) : to.node;
+    next = addObjectField(
+      next,
+      owner,
+      socket,
+      sourceType ?? { kind: "any" },
+      target.type === REPEAT_OUTPUT ? "Variable" : "field",
+    );
   } else if (drop) {
     const { group, before } = drop;
     const row = crypto.randomUUID();
@@ -385,6 +498,14 @@ export function duplicateNodes(
 ): { graph: Graph; copies: string[] } {
   const mapping = new Map<string, string>();
   const selected = new Set(ids);
+  for (const { entry, exit } of repeatZones(graph.nodes)) {
+    if (selected.has(entry.id) || selected.has(exit.id)) {
+      selected.add(entry.id);
+      selected.add(exit.id);
+      for (const node of graph.nodes)
+        if (node.zone === entry.id) selected.add(node.id);
+    }
+  }
   const copies: GraphNode[] = graph.nodes
     .filter((node) => selected.has(node.id))
     .map((node) => {
@@ -408,7 +529,14 @@ export function duplicateNodes(
   return {
     graph: {
       ...graph,
-      nodes: [...graph.nodes, ...copies],
+      nodes: [
+        ...graph.nodes,
+        ...copies.map((node) =>
+          node.zone && mapping.has(node.zone)
+            ? { ...node, zone: mapping.get(node.zone) as string }
+            : node,
+        ),
+      ],
       wires: [...graph.wires, ...wires],
     },
     copies: copies.map((copy) => copy.id),
@@ -649,15 +777,24 @@ function addObjectField(
   nodeId: string,
   id: string,
   type: SocketType,
+  stem = "field",
 ): Graph {
   return replace(graph, nodeId, (node) => {
     const fields = node.fields ?? [];
-    const name = freeNameAmong(fields, "field");
+    const name = freeNameAmong(fields, stem);
     return {
       ...node,
       fields: [...fields, { id, name, type }],
     };
   });
+}
+
+export function addRepeatVariable(
+  graph: Graph,
+  entry: string,
+  type: SocketType,
+): Graph {
+  return addObjectField(graph, entry, crypto.randomUUID(), type, "Variable");
 }
 
 export function renameObjectField(
@@ -710,10 +847,18 @@ export function removeObjectField(
       values,
     };
   });
+  const exit = graph.nodes.find(
+    (node) => node.type === REPEAT_OUTPUT && node.zone === nodeId,
+  )?.id;
   return {
     ...next,
     wires: next.wires.filter(
-      (wire) => wire.to.node !== nodeId || wire.to.socket !== id,
+      (wire) =>
+        (wire.to.node !== nodeId || wire.to.socket !== id) &&
+        (exit === undefined ||
+          (((wire.from.node !== nodeId && wire.from.node !== exit) ||
+            wire.from.socket !== id) &&
+            (wire.to.node !== exit || wire.to.socket !== id))),
     ),
   };
 }

@@ -229,6 +229,7 @@ export type Node = {
     [key: string]: Array<string>;
   };
   fields?: Array<ObjectField>;
+  zone?: string | null;
 };
 
 export type ObjectField = {
@@ -383,6 +384,7 @@ export type SocketTypeInput =
   | TextType
   | ChoiceType
   | ObjectTypeInput
+  | { kind?: "list"; item: SocketTypeInput }
   | DateType
   | ElementType
   | SlotType
@@ -395,6 +397,7 @@ export type SocketTypeOutput =
   | TextType
   | ChoiceType
   | ObjectTypeOutput
+  | { kind?: "list"; item: SocketTypeOutput }
   | DateType
   | ElementType
   | SlotType

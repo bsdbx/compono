@@ -14,12 +14,14 @@ from compono.graph.sockets import (
     ChoiceType,
     DateType,
     ElementType,
+    ListType,
     NothingType,
     NumberType,
     ObjectType,
     SlotType,
     SocketType,
     TextType,
+    common_type,
     name_of,
 )
 
@@ -44,7 +46,7 @@ class Element:
     key: str = ""
 
 
-# Tuples preserve JSON arrays inside Objects without adding a List socket type.
+# Lists use immutable tuples so the same value can safely feed more than one wire.
 type Value = (
     None
     | bool
@@ -56,6 +58,32 @@ type Value = (
     | dict[str, Value]
     | tuple[Value, ...]
 )
+
+
+def type_of(value: Value) -> SocketType:
+    """Infer a socket type from the shape of data."""
+    match value:
+        case dict():
+            return ObjectType(
+                fields={name: type_of(item) for name, item in value.items()}
+            )
+        case tuple():
+            item: SocketType = NothingType() if value else AnyType()
+            for entry in value:
+                item = common_type(item, type_of(entry))
+            return ListType(item=item)
+        case bool():
+            return BooleanType()
+        case int() | float():
+            return NumberType(integer=float(value).is_integer())
+        case str():
+            return TextType()
+        case datetime():
+            return DateType()
+        case Element():
+            return ElementType()
+        case None:
+            return NothingType()
 
 
 def number_text(value: float) -> str:
@@ -97,10 +125,15 @@ def from_json(json: JsonValue, socket_type: SocketType) -> Value:
                 return json
         case ObjectType():
             if isinstance(json, dict):
+                if not socket_type.fields:
+                    return _any(json)
                 return {
                     name: from_json(json.get(name), field)
                     for name, field in socket_type.fields.items()
                 }
+        case ListType():
+            if isinstance(json, list):
+                return tuple(from_json(item, socket_type.item) for item in json)
         case DateType():
             if isinstance(json, str):
                 return _date(json)
@@ -141,10 +174,9 @@ def _date(text: str) -> datetime:
 def _any(json: JsonValue) -> Value:
     if isinstance(json, dict):
         return {name: _any(item) for name, item in json.items()}
-    if isinstance(json, (str, int, float, bool)) or json is None:
-        return json
-    # A list: the alpha has none
-    raise ValueError("can't be a list")
+    if isinstance(json, list):
+        return tuple(map(_any, json))
+    return json
 
 
 def _article(name: str) -> str:

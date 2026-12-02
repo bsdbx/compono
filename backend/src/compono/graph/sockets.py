@@ -46,6 +46,13 @@ class ObjectType(_Type):
     fields: dict[str, SocketType]
 
 
+class ListType(_Type):
+    """Ordered values of one inferred item type."""
+
+    kind: Literal["list"] = "list"
+    item: SocketType
+
+
 class DateType(_Type):
     kind: Literal["date"] = "date"
 
@@ -81,6 +88,7 @@ type SocketType = Annotated[
     | TextType
     | ChoiceType
     | ObjectType
+    | ListType
     | DateType
     | ElementType
     | SlotType
@@ -90,6 +98,7 @@ type SocketType = Annotated[
 ]
 
 ObjectType.model_rebuild()
+ListType.model_rebuild()
 
 
 def accepts(into: SocketType, out: SocketType) -> bool:
@@ -123,6 +132,9 @@ def accepts(into: SocketType, out: SocketType) -> bool:
             for name, field in into.fields.items()
         )
 
+    if isinstance(into, ListType):
+        return isinstance(out, ListType) and accepts(into.item, out.item)
+
     # Boolean, Date, Element and Nothing take only themselves
     return type(into) is type(out)
 
@@ -135,4 +147,35 @@ def name_of(socket_type: SocketType) -> str:
     if isinstance(socket_type, TextType) and socket_type.link:
         return "Link"
 
+    if isinstance(socket_type, ListType) and not isinstance(socket_type.item, AnyType):
+        return f"List of {name_of(socket_type.item)}"
+
     return socket_type.kind.capitalize()
+
+
+def common_type(left: SocketType, right: SocketType) -> SocketType:
+    """Describe the values two lists can both contain."""
+    if isinstance(left, NothingType):
+        return right
+    if isinstance(right, NothingType) or right == left:
+        return left
+    if isinstance(left, AnyType | SlotType) or isinstance(right, AnyType | SlotType):
+        return AnyType()
+    if isinstance(left, ObjectType) and isinstance(right, ObjectType):
+        return ObjectType(
+            fields={
+                name: common_type(field, right.fields[name])
+                for name, field in left.fields.items()
+                if name in right.fields
+            }
+        )
+    if isinstance(left, ListType) and isinstance(right, ListType):
+        return ListType(item=common_type(left.item, right.item))
+    if isinstance(left, ChoiceType) and isinstance(right, ChoiceType):
+        options = {option: None for option in (*left.options, *right.options)}
+        return ChoiceType(options=tuple(options))
+    if accepts(left, right):
+        return left
+    if accepts(right, left):
+        return right
+    return AnyType()

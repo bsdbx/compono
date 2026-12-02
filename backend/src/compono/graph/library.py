@@ -64,7 +64,12 @@ def with_components(
                 )
             active.add(kind)
             try:
-                result = evaluate(graph, types, prop_values=context.inputs)
+                result = evaluate(
+                    graph,
+                    types,
+                    prop_values=context.inputs,
+                    iterations=context.iterations,
+                )
             finally:
                 active.remove(kind)
             path = render_path(graph, result.wires, result.inactive_wires)

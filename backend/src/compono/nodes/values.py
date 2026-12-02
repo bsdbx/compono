@@ -18,6 +18,7 @@ from compono.graph.node_types import (
     SocketsContext,
     expression,
     js_of,
+    known,
     literal,
     number,
     object_key,
@@ -39,12 +40,38 @@ from compono.graph.values import Value
 CATEGORY: Final = "Values"
 OBJECT_CATEGORY: Final = "Objects"
 ANY_OBJECT: Final = ObjectType(fields={})
+NUMBER_SUBTYPE: Final = Property(
+    "subtype", "Subtype", ChoiceType(options=("Number", "Integer")), "Number"
+)
+TEXT_SUBTYPE: Final = Property(
+    "subtype", "Subtype", ChoiceType(options=("Text", "Link")), "Text"
+)
+TEXT_VALUE: Final = Property("value", "Value", TextType(), "", on_node=True)
 
 
 def _value_output(
     socket_type: SocketType,
 ) -> Sockets:
     return Sockets(outputs=(Output("value", "Value", socket_type),))
+
+
+def _value_code(context: CodeContext) -> Mapping[str, Code]:
+    return {"value": context.properties["value"]}
+
+
+def _property_sample(context: SocketsContext, property_: Property) -> Value:
+    """Use the current value of a wire into an exposed property when it fits."""
+    id_ = property_.id
+    value = context.wired_values.get(id_)
+    incoming = context.wired.get(id_)
+    if id_ in context.exposed and incoming is not None and value is not None:
+        into = property_.type
+        if isinstance(into, ChoiceType) and isinstance(incoming, ChoiceType):
+            if isinstance(value, str) and value in into.options:
+                return value
+        elif accepts(into, incoming):
+            return value
+    return context.properties[id_]
 
 
 BOOLEAN: Final = NodeType(
@@ -54,20 +81,39 @@ BOOLEAN: Final = NodeType(
     properties=(Property("value", "Value", BooleanType(), False, on_node=True),),
     sockets=lambda _: _value_output(BooleanType()),
     evaluate=lambda context: {"value": context.properties["value"]},
+    code=_value_code,
 )
 
 
-def _number_type(context: SocketsContext | EvaluateContext) -> NumberType:
-    return NumberType(integer=context.properties["subtype"] == "Integer")
+def _number_sockets(context: SocketsContext) -> Sockets:
+    return _value_output(
+        NumberType(integer=_property_sample(context, NUMBER_SUBTYPE) == "Integer")
+    )
 
 
 def _number(context: EvaluateContext) -> Mapping[str, Value]:
     value = number(context.properties["value"])
-    if _number_type(context).integer and value is not None:
+    if context.properties["subtype"] == "Integer" and value is not None:
         if not float(value).is_integer():
             raise NodeError(f"{value} isn't a whole number")
         value = int(value)
     return {"value": value}
+
+
+def _number_code(context: CodeContext) -> Mapping[str, Code]:
+    value = context.properties["value"]
+    subtype = context.properties["subtype"]
+    if not isinstance(subtype, Js) and (
+        subtype != "Integer" or not isinstance(value, Js)
+    ):
+        return {"value": value}
+    return {
+        "value": Js(
+            '((value, subtype) => { if (subtype === "Integer" && value != null && '
+            '!globalThis.Number.isInteger(value)) throw new TypeError("Expected a whole number"); '
+            f"return value; }})({js_of(value)}, {js_of(subtype)})"
+        )
+    }
 
 
 NUMBER: Final = NodeType(
@@ -75,44 +121,52 @@ NUMBER: Final = NodeType(
     name="Number",
     category=CATEGORY,
     properties=(
-        Property(
-            "subtype", "Subtype", ChoiceType(options=("Number", "Integer")), "Number"
-        ),
+        NUMBER_SUBTYPE,
         Property("value", "Value", NumberType(), 0, on_node=True),
     ),
-    sockets=lambda context: _value_output(_number_type(context)),
+    sockets=_number_sockets,
     evaluate=_number,
+    code=_number_code,
 )
 
 TEXT: Final = NodeType(
     type="text",
     name="Text",
     category=CATEGORY,
-    properties=(
-        Property("subtype", "Subtype", ChoiceType(options=("Text", "Link")), "Text"),
-        Property("value", "Value", TextType(), "", on_node=True),
-    ),
+    properties=(TEXT_SUBTYPE, TEXT_VALUE),
     sockets=lambda context: _value_output(
-        TextType(link=context.properties["subtype"] == "Link")
+        TextType(link=_property_sample(context, TEXT_SUBTYPE) == "Link")
     ),
     evaluate=lambda context: {"value": context.properties["value"]},
+    code=_value_code,
 )
 
 
 def _choice_sockets(context: SocketsContext) -> Sockets:
-    # It can only be its own value, so it fits any Choice that has it. The canvas offers the options of the input it's wired into
-    value = text(context.properties["value"])
-    return _value_output(ChoiceType(options=(value,) if value else ()))
+    value = _property_sample(context, TEXT_VALUE)
+    return _value_output(
+        ChoiceType(options=(value,) if isinstance(value, str) and value else ())
+    )
+
+
+def _choice_code(context: CodeContext) -> Mapping[str, Code]:
+    value = context.properties["value"]
+    return {
+        "value": Js(f"({expression(value)}) || null")
+        if isinstance(value, Js)
+        else text(known(value)) or None
+    }
 
 
 CHOICE: Final = NodeType(
     type="choice",
     name="Choice",
     category=CATEGORY,
-    properties=(Property("value", "Value", TextType(), "", on_node=True),),
+    properties=(TEXT_VALUE,),
     sockets=_choice_sockets,
     # No option chosen is Nothing
     evaluate=lambda context: {"value": text(context.properties["value"]) or None},
+    code=_choice_code,
 )
 
 
@@ -214,7 +268,10 @@ def _break_object_code(context: CodeContext) -> Mapping[str, Code]:
     if isinstance(value, Js):
         object_expression = expression(value)
         return {
-            output.id: Js(f"({object_expression})?.[{literal(output.label)}]")
+            output.id: Js(
+                "((object, field) => object != null && globalThis.Object.hasOwn(object, field) "
+                f"? object[field] : undefined)({object_expression}, {literal(output.label)})"
+            )
             for output in context.outputs
         }
     if isinstance(value, dict):
@@ -301,25 +358,35 @@ def _set_field_code(context: CodeContext) -> Mapping[str, Code]:
     original = context.inputs["object"]
     output_type = context.outputs[0].type
     assert isinstance(output_type, ObjectType)
-    if not isinstance(field, Js) and (
-        not isinstance(field, str) or field not in output_type.fields
-    ):
-        return {"value": original}
+    if not isinstance(field, Js):
+        if not isinstance(field, str) or field not in output_type.fields:
+            return {"value": original}
+        if not isinstance(original, Js) and (
+            not isinstance(original, dict) or field not in original
+        ):
+            return {"value": original}
 
     expression_of = context.expression_of or js_of
     source = expression_of(original)
     value = expression_of(context.inputs["value"])
     if source is None or value is None:
         raise NodeError("Can't export the Object field")
-    if isinstance(field, Js):
-        allowed = ", ".join(map(literal, output_type.fields))
-        update = (
-            f"((object, field, value) => [{allowed}].includes(field) "
-            f"? {{...object, [field]: value}} : object)"
-            f"({source}, {expression(field)}, {value})"
-        )
-    else:
-        update = f"{{...({source}), {object_key(field)}: {value}}}"
+    if isinstance(field, str) and not isinstance(original, Js):
+        return {
+            "value": Js(
+                f"{{...({source}), {object_key(field)}: {value}}}", nothing=False
+            )
+        }
+
+    allowed = (
+        ", ".join(map(literal, output_type.fields)) if isinstance(field, Js) else None
+    )
+    permitted = f"[{allowed}].includes(field) && " if allowed is not None else ""
+    selector = expression(field) if isinstance(field, Js) else literal(field)
+    update = (
+        f"((object, field, value) => {permitted}object != null && globalThis.Object.hasOwn(object, field) "
+        f"? {{...object, [field]: value}} : object ?? {{}})({source}, {selector}, {value})"
+    )
     return {"value": Js(update, nothing=False)}
 
 

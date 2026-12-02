@@ -64,6 +64,12 @@ function meaning(graph: Graph) {
   };
 }
 
+function usesLibrary(graph: ReturnType<typeof meaning> | undefined) {
+  return graph?.nodes.some(
+    ({ type }) => isComponentNode(type) || type === "for-each",
+  );
+}
+
 function useSettled<T>(value: T, delay: number): T {
   const key = JSON.stringify(value);
   const [settled, setSettled] = useState({ key, value });
@@ -81,9 +87,7 @@ function useSettled<T>(value: T, delay: number): T {
 export function useEvaluation(graph: Graph | undefined): Evaluated | undefined {
   const settled = useSettled(graph && meaning(graph), EVALUATE_DELAY);
   const library = useLibrary();
-  const path = settled?.nodes.some(({ type }) => isComponentNode(type))
-    ? library.path
-    : undefined;
+  const path = usesLibrary(settled) ? library.path : undefined;
   const { data } = useQuery({
     queryKey: ["evaluate", settled, path, path && library.revision],
     queryFn: async () => {
@@ -108,9 +112,7 @@ export function useGeneratedCode(
 ): GeneratedCode | undefined {
   const settled = useSettled(graph && meaning(graph), EVALUATE_DELAY);
   const library = useLibrary();
-  const path = settled?.nodes.some(({ type }) => isComponentNode(type))
-    ? library.path
-    : undefined;
+  const path = usesLibrary(settled) ? library.path : undefined;
   const { data } = useQuery({
     queryKey: ["code", name, settled, path, path && library.revision],
     queryFn: async () => {

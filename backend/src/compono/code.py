@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Mapping
+from copy import copy
 from dataclasses import dataclass
 from typing import Final
 
@@ -10,6 +11,7 @@ from compono.graph.evaluate import Evaluation, NodeResult, evaluate
 from compono.graph.library import COMPONENT_OUTPUT_ID
 from compono.graph.model import Graph, Node, Wire
 from compono.graph.node_types import (
+    MAX_ITERATIONS,
     Choose,
     Code,
     CodeContext,
@@ -26,6 +28,7 @@ from compono.graph.node_types import (
     markup,
     object_key,
 )
+from compono.graph.repeats import Zone, zones_of
 from compono.graph.values import Element, Value, from_json
 from compono.nodes.component import COMPONENT_INPUT, render_path
 from compono.nodes.elements import VOID
@@ -128,27 +131,68 @@ def _jsx_of(element: Element) -> Jsx:
 class _Printer:
     """Writes JSX, with a variable for each tag that depends on the props."""
 
-    def __init__(self, taken: set[str]) -> None:
+    def __init__(self, taken: set[str], parent: _Printer | None = None) -> None:
         self.tags: list[str] = []
-        self.fragment = False
+        self.fragment: str | None = None
+        self.create_element: str | None = None
+        self.carry_fragment: str | None = None
         # Names the tags' variables can't have, like the props'
         self.taken = taken
+        self.parent = parent
+        self.remaining_items: str | None = None
+
+    def _name(self, prefix: str) -> str:
+        number = 1
+        while (name := prefix if number == 1 else f"{prefix}{number}") in self.taken:
+            number += 1
+        self.taken.add(name)
+        return name
+
+    def _fragment(self) -> str:
+        if self.parent is not None:
+            return self.parent._fragment()
+        if self.fragment is None:
+            self.fragment = self._name("Fragment")
+        return self.fragment
+
+    def budget(self) -> str:
+        if self.parent is not None:
+            return self.parent.budget()
+        if self.remaining_items is None:
+            self.remaining_items = self._name("remainingItems")
+        return self.remaining_items
+
+    def compact_fragments(self) -> str:
+        if self.parent is not None:
+            return self.parent.compact_fragments()
+        if self.carry_fragment is None:
+            self.carry_fragment = self._name("carryFragment")
+            self.create_element = self._name("createElement")
+            fragment = self._fragment()
+            self.tags.append(
+                f"function {self.carry_fragment}(previous, next) {{\n"
+                f"    if (previous?.type !== {fragment} || previous.key !== null ||\n"
+                f"        next?.type !== {fragment} || next.key !== null) return next;\n"
+                "    const children = next.props.children;\n"
+                "    if (children === previous) return previous;\n"
+                "    if (!globalThis.Array.isArray(children) || !children.includes(previous)) return next;\n"
+                "    const flattened = children.flatMap(child => child === previous ? previous.props.children ?? [] : [child]);\n"
+                f"    return {self.create_element}({fragment}, null, ...flattened);\n"
+                "  }"
+            )
+        return self.carry_fragment
 
     def _tag(self, jsx: Jsx) -> str:
         if isinstance(jsx.tag, Js):
             # JSX takes a tag from a variable with a capital
-            number = 1
-            while (name := "Tag" if number == 1 else f"Tag{number}") in self.taken:
-                number += 1
-            self.taken.add(name)
+            name = self._name("Tag")
             self.tags.append(f"const {name} = {bare(expression(jsx.tag))};")
             return name
 
         if jsx.tag == "" and any(
             name == "key" and value is not None for name, value in jsx.attributes
         ):
-            self.fragment = True
-            return "Fragment"
+            return self._fragment()
 
         return jsx.tag
 
@@ -198,6 +242,16 @@ class _Printer:
             for name, value in jsx.attributes
             if not (tag == "" and name == "key")
         )
+        if isinstance(jsx.tag, Js):
+            attributes += "".join(
+                self._attribute(
+                    name,
+                    Js(
+                        f"{tag} === {literal(required)} ? {self.expression_of(value)} : undefined"
+                    ),
+                )
+                for required, name, value in jsx.tag_attributes
+            )
         children = [
             child
             for child in jsx.children
@@ -253,6 +307,8 @@ class _Printer:
                 for name, value in code.items()
             )
             return "{" + fields + "}"
+        if isinstance(code, tuple):
+            return f"[{', '.join(map(self.expression_of, code))}]"
         if markup(code):
             written = self.branch(code, "")
             return (
@@ -291,11 +347,15 @@ class _Generator:
         *,
         bindings: Mapping[str, Code] | None = None,
         prop_values: Mapping[str, Value] | None = None,
+        active_components: frozenset[str] = frozenset(),
     ) -> None:
         self.graph = graph
         self.node_types = node_types
         self.printer = printer
         self.bindings = bindings
+        self.active_components = active_components
+        self.zones = zones_of(graph.nodes)
+        self.scope: tuple[_Generator, Zone, Mapping[str, Code]] | None = None
         self.evaluation: Evaluation = evaluate(
             graph, node_types, prop_values=prop_values
         )
@@ -330,7 +390,8 @@ class _Generator:
                     for value in self.bindings.values()
                 )
             else:
-                self._dynamic[node_id] = any(
+                kind = self.node_types.get(node.type)
+                self._dynamic[node_id] = (kind is not None and kind.code_always) or any(
                     self.dynamic(wire.from_.node) for wire in self.wires_into(node_id)
                 )
         return self._dynamic[node_id]
@@ -361,6 +422,12 @@ class _Generator:
         return typed if brought is None else brought
 
     def output(self, node_id: str, socket: str) -> Code:
+        if self.scope is not None:
+            outer, zone, bindings = self.scope
+            if node_id == zone.entry.id:
+                return bindings.get(socket)
+            if node_id not in zone.members and node_id != zone.exit.id:
+                return outer.output(node_id, socket)
         node = self.nodes[node_id]
         if node.type == COMPONENT_INPUT.type:
             if self.bindings is not None:
@@ -369,6 +436,8 @@ class _Generator:
             return None if prop is None else Js(prop.name)
 
         result: NodeResult = self.evaluation.nodes[node_id]
+        if self.scope is not None and result.error:
+            raise CodeError([result.error])
         if not self.dynamic(node_id):
             return result.outputs.get(socket)
 
@@ -377,20 +446,19 @@ class _Generator:
         return self._outputs[node_id].get(socket)
 
     def code(self, node: Node, result: NodeResult) -> Mapping[str, Code]:
+        if (zone := self.zones.get(node.id)) is not None:
+            return self._repeat(zone)
         node_type = self.node_types[node.type]
         inputs = {
             each.id: self.value(node, each.id, each.local_value(node.values))
             for each in result.sockets.inputs
         }
         if node_type.component_graph is not None:
-            child = _Generator(
-                node_type.component_graph,
-                self.node_types,
-                self.printer,
-                bindings=inputs,
-                prop_values=result.inputs,
-            )
-            return {COMPONENT_OUTPUT_ID: child.rendered()}
+            return {
+                COMPONENT_OUTPUT_ID: self._component(
+                    node.type, inputs, result.inputs, self.printer
+                )
+            }
         if node_type.code is None:
             raise CodeError([f"{node_type.name} can't take a prop in code yet"])
 
@@ -403,12 +471,18 @@ class _Generator:
                 typed = None
             return self.value(node, socket, typed)
 
-        groups = {
-            group.id: tuple(
+        def group_values(group: Group) -> tuple[Code, ...]:
+            return tuple(
                 group_value(group, row) for row in node.groups.get(group.id, [])
             )
-            for group in result.sockets.groups
-        }
+
+        def inactive_group(id_: str) -> tuple[Code, ...]:
+            for group in result.sockets.inactive_groups:
+                if group.id == id_:
+                    return group_values(group)
+            return ()
+
+        groups = {group.id: group_values(group) for group in result.sockets.groups}
         properties: dict[str, Code] = {
             prop.id: inputs[prop.id]
             if prop.id in node.exposed and prop.id in inputs
@@ -440,11 +514,143 @@ class _Generator:
                     expression_of=self.printer.expression_of,
                     outputs=result.sockets.outputs,
                     inactive_input=inactive_input,
+                    inactive_group=inactive_group,
                     input_sockets=result.sockets.inputs,
+                    input_values=result.inputs,
+                    node_types=self.node_types,
+                    render_iteration=self._iteration,
                 )
             )
         except NodeError as error:
             raise CodeError([f"{node_type.name}: {error}"]) from error
+
+    def _repeat(self, zone: Zone) -> Mapping[str, Code]:
+        write = self.printer.expression_of
+        entry = zone.entry
+        active = self.evaluation.nodes[entry.id].sockets.inputs
+        inputs = {
+            socket.id: self.value(entry, socket.id, socket.local_value(entry.values))
+            for socket in active
+        }
+        carried = {name: inputs.get(name) for name in zone.variable_ids}
+        items = inputs.get("list")
+        count = inputs.get("iterations")
+        counted = "iterations" in inputs
+        if (
+            not carried
+            or (counted and count == 0)
+            or (not counted and (items is None or items == ()))
+        ):
+            return carried
+
+        state = self.printer._name("repeatState")
+        sequence = self.printer._name("repeatItems")
+        length = self.printer._name("repeatCount")
+        index = self.printer._name("iteration")
+        lookup = {name: Js(f"{state}[{literal(name)}]") for name in carried}
+        local = copy(self)
+        local.printer = _Printer(self.printer.taken, parent=self.printer)
+        local._dynamic = {}
+        local._outputs = {}
+        local.scope = (
+            self,
+            zone,
+            {
+                **lookup,
+                "iteration": Js(index, nothing=False),
+                "item": Js(f"{sequence}[{index}]"),
+            },
+        )
+        updates = {
+            name: local.value(zone.exit, name, None)
+            if (zone.exit.id, name) in self.into
+            else value
+            for name, value in lookup.items()
+        }
+        initial = ", ".join(
+            f"{object_key(name)}: {write(value)}" for name, value in carried.items()
+        )
+        fragment_fields = {
+            field.id
+            for field in entry.fields
+            if field.type.kind in {"element", "slot", "any"}
+        }
+
+        def updated_value(name: str, value: Code) -> str:
+            written = local.printer.expression_of(value)
+            if name in fragment_fields and value is not lookup[name]:
+                compact = local.printer.compact_fragments()
+                return f"{compact}({expression(lookup[name])}, {written}) ?? null"
+            return f"{written} ?? null"
+
+        next_state = ", ".join(
+            f"{object_key(name)}: {updated_value(name, value)}"
+            for name, value in updates.items()
+        )
+        run = self.printer._name("repeatZone")
+        budget = self.printer.budget()
+        size = f"{write(count)} ?? 1" if counted else f"{sequence}.length"
+        lines = [
+            f"const {run} = (() => {{",
+            "  let result;",
+            "  return () => {",
+            "    if (result !== undefined) return result;",
+            f"    const {sequence} = {write(items)} ?? [];",
+            f"    const {length} = {size};",
+            f'    if (!globalThis.Number.isSafeInteger({length}) || {length} < 0) throw new RangeError("Invalid iteration count");',
+            f'    if ({length} > {budget}) throw new RangeError("A render can use up to {MAX_ITERATIONS} loop items");',
+            f"    {budget} -= {length};",
+            f"    let {state} = {{{initial}}};",
+            f"    for (let {index} = 0; {index} < {length}; {index}++) {{",
+            *(f"      {declaration}" for declaration in local.printer.tags),
+            f"      {state} = {{{next_state}}};",
+            "    }",
+            f"    return (result = {state});",
+            "  };",
+            "})();",
+        ]
+        self.printer.tags.append("\n  ".join(lines))
+        return {name: Js(f"{run}()[{literal(name)}]") for name in carried}
+
+    def _component(
+        self,
+        kind: str,
+        bindings: Mapping[str, Code],
+        values: Mapping[str, Value],
+        printer: _Printer,
+    ) -> Code:
+        target = self.node_types[kind]
+        if kind in self.active_components:
+            raise CodeError(
+                [f"Using {target.name} here creates a circular component reference"]
+            )
+        assert target.component_graph is not None
+        return _Generator(
+            target.component_graph,
+            self.node_types,
+            printer,
+            bindings=bindings,
+            prop_values=values,
+            active_components=self.active_components | {kind},
+        ).rendered()
+
+    def _iteration(
+        self,
+        kind: str,
+        bindings: Mapping[str, Code],
+        values: Mapping[str, Value],
+        key: Js,
+    ) -> tuple[str, str]:
+        local = _Printer(self.printer.taken, parent=self.printer)
+        rendered = self._component(kind, bindings, values, local)
+        expression = local.expression_of(
+            Jsx("", attributes=(("key", key),), children=(rendered,))
+        )
+        if local.tags:
+            expression = (
+                "(() => { " + " ".join(local.tags) + f" return {expression}; }})()"
+            )
+        return expression, self.printer.budget()
 
     def rendered(self) -> Code:
         path = render_path(
@@ -505,9 +711,22 @@ def generate(graph: Graph, node_types: Mapping[str, NodeType], name: str) -> Gen
                 "}) {",
             ]
         )
+    imports = ", ".join(
+        name if name == alias else f"{name} as {alias}"
+        for name, alias in (
+            ("Fragment", printer.fragment),
+            ("createElement", printer.create_element),
+        )
+        if alias is not None
+    )
     lines = [
-        *(['import { Fragment } from "react";', ""] if printer.fragment else []),
+        *([f'import {{ {imports} }} from "react";', ""] if imports else []),
         head,
+        *(
+            [f"  let {printer.remaining_items} = {MAX_ITERATIONS};"]
+            if printer.remaining_items
+            else []
+        ),
         *(f"  {tag}" for tag in printer.tags),
         *body,
         "}",

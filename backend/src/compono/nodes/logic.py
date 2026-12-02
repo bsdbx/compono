@@ -23,7 +23,6 @@ from compono.graph.node_types import (
     js_of,
     known,
     literal,
-    markup,
     text,
 )
 from compono.graph.sockets import (
@@ -35,6 +34,7 @@ from compono.graph.sockets import (
     NumberType,
     SocketType,
     TextType,
+    common_type,
 )
 from compono.graph.values import Element, Value
 from compono.nodes.dates import JS_READ_DATE
@@ -45,15 +45,22 @@ BOOLEAN: Final = BooleanType()
 
 
 def _following(context: SocketsContext, *inputs: str) -> SocketType:
-    """The type of the first of the inputs with a wire, or Any until one has."""
-    for each in inputs:
-        if each in context.wired:
-            return context.wired[each]
-    return AnyType()
+    """Infer a shared type for compatible wired alternatives."""
+    types = (
+        socket
+        for name in inputs
+        if (socket := context.wired.get(name)) is not None
+        and not isinstance(socket, AnyType | NothingType)
+    )
+    result: SocketType = next(types, AnyType())
+    for socket in types:
+        if result.kind == socket.kind:
+            result = common_type(result, socket)
+    return result
 
 
 def _switch_sockets(context: SocketsContext) -> Sockets:
-    # True, False and Result are one type: what's wired into True or False
+    # True, False and Result share a type.
     value = _following(context, "true", "false")
     return Sockets(
         inputs=(
@@ -178,7 +185,9 @@ def _order(a: Value, b: Value) -> int | None:
         return (a > b) - (a < b)
 
     if isinstance(a, str) and isinstance(b, str):
-        return (a > b) - (a < b)
+        # JavaScript compares strings by UTF-16 code units.
+        left, right = (value.encode("utf-16-be", "surrogatepass") for value in (a, b))
+        return (left > right) - (left < right)
 
     if isinstance(a, datetime) and isinstance(b, datetime):
         return (a > b) - (a < b)
@@ -231,32 +240,63 @@ def _operand(code: Code) -> str:
     return written
 
 
-def _compare_dates(sides: tuple[Code, Code], operator: str, equality: bool) -> Js:
+_DATE_COMPARE_SETUP: Final = (
+    JS_READ_DATE
+    + "const instant = (value) => { const date = read(value); if (!date) return null; "
+    'const fraction = typeof value === "string" ? /:[0-9]{2}\\.([0-9]+)/u.exec(value)?.[1] : ""; '
+    # JavaScript Date has millisecond resolution, while stored Date props can have microseconds.
+    'return date.toISOString().slice(0, -1) + (fraction ?? "").padEnd(6, "0").slice(3, 6); }; '
+    "const a = instant(left), b = instant(right); "
+)
+
+
+def _comparison_test(name: str) -> str:
+    operator = COMPARISONS[name]
+    if name in EQUALITY:
+        return f"(a ?? null) {operator} (b ?? null)"
+    return f"a != null && b != null && a {operator} b"
+
+
+def _runtime_compare(
+    comparison: Js, sides: tuple[Code, Code], options: tuple[str, ...], dates: bool
+) -> Js:
     left, right = map(_operand, sides)
-    check = "" if equality else "a != null && b != null && "
-    return Js(
-        "((left, right) => { "
-        + JS_READ_DATE
-        + "const instant = (value) => { const date = read(value); if (!date) return null; "
-        'const fraction = typeof value === "string" ? /:[0-9]{2}\\.([0-9]+)/u.exec(value)?.[1] : ""; '
-        # JavaScript Date has millisecond resolution, while stored Date props can have microseconds.
-        'return date.toISOString().slice(0, -1) + (fraction ?? "").padEnd(6, "0").slice(3, 6); }; '
-        f"const a = instant(left), b = instant(right); return {check}a {operator} b; }})({left}, {right})",
-        nothing=False,
+    cases = " ".join(
+        f"op === {literal(name)} ? ({_comparison_test(name)}) :"
+        for name in options
+        if name != "Equal"
     )
+    result = f"{cases} {_comparison_test('Equal')}"
+    arguments = f"({expression(comparison)}, {left}, {right})"
+    if dates:
+        source = f"((op, left, right) => {{ {_DATE_COMPARE_SETUP}return {result}; }})"
+    else:
+        source = f"((op, a, b) => {result})"
+    return Js(source + arguments, nothing=False)
 
 
 def _compare_code(context: CodeContext) -> Mapping[str, Code]:
     comparison = context.inputs["op"]
-    if isinstance(comparison, Js) or markup(comparison):
-        raise NodeError("Compare can't take its comparison from a prop in code yet")
+    sides = (context.inputs["a"], context.inputs["b"])
+    dates = any(isinstance(socket.type, DateType) for socket in context.input_sockets)
+    if isinstance(comparison, Js):
+        operation = next(
+            socket.type for socket in context.input_sockets if socket.id == "op"
+        )
+        assert isinstance(operation, ChoiceType)
+        return {"result": _runtime_compare(comparison, sides, operation.options, dates)}
 
     name = text(known(comparison)) or "Equal"
-    sides = (context.inputs["a"], context.inputs["b"])
     operator = COMPARISONS[name]
     equality = name in EQUALITY
-    if any(isinstance(socket.type, DateType) for socket in context.input_sockets):
-        return {"result": _compare_dates(sides, operator, equality)}
+    if dates:
+        left, right = map(_operand, sides)
+        return {
+            "result": Js(
+                f"((left, right) => {{ {_DATE_COMPARE_SETUP}return {_comparison_test(name)}; }})({left}, {right})",
+                nothing=False,
+            )
+        }
     if equality:
         # Nothing is null here, and undefined too in JavaScript
         a, b = (
@@ -374,15 +414,7 @@ BOOLEAN_MATH: Final = NodeType(
 
 
 def _default_sockets(context: SocketsContext) -> Sockets:
-    value = next(
-        (
-            socket
-            for name in ("value", "fallback")
-            if (socket := context.wired.get(name)) is not None
-            and not isinstance(socket, AnyType | NothingType)
-        ),
-        AnyType(),
-    )
+    value = _following(context, "value", "fallback")
     return Sockets(
         inputs=(
             Input("value", "Value", value, wire_only=True),

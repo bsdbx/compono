@@ -4,10 +4,10 @@ import re
 from calendar import monthrange
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from babel import Locale, UnknownLocaleError
-from babel.dates import format_date, format_time
+from babel.dates import format_date, format_time, get_month_names
 
 from compono.graph.node_types import (
     Code,
@@ -26,6 +26,7 @@ from compono.graph.node_types import (
     text,
 )
 from compono.graph.sockets import (
+    AnyType,
     BooleanType,
     ChoiceType,
     DateType,
@@ -126,6 +127,9 @@ SOURCE_INPUTS: Final = {
 
 def _date_sockets(context: SocketsContext) -> Sockets:
     mode = _selected(context, MODE)
+    show_validity = mode == "From text" or isinstance(
+        context.wired.get("mode"), ChoiceType | AnyType
+    )
     return Sockets(
         inputs=(MODE, *SOURCE_INPUTS[mode]),
         inactive_inputs=tuple(
@@ -135,7 +139,7 @@ def _date_sockets(context: SocketsContext) -> Sockets:
             for socket in sockets
         ),
         outputs=(DATE_OUT, Output("valid", "Valid", BooleanType()))
-        if mode == "From text"
+        if show_validity
         else (DATE_OUT,),
     )
 
@@ -390,7 +394,8 @@ def _difference_code(context: CodeContext) -> Mapping[str, Code]:
         "const [first, last] = end >= start ? [start, end] : [end, start]; "
         "let months = (last.getUTCFullYear() - first.getUTCFullYear()) * 12 + last.getUTCMonth() - first.getUTCMonth(); "
         "if (shiftMonths(first, months) > last) months--; "
-        'return (unit === "Years" ? globalThis.Math.floor(months / 12) : months) * (end >= start ? 1 : -1); '
+        'const count = unit === "Years" ? globalThis.Math.floor(months / 12) : months; '
+        "return end < start && count > 0 ? -count : count; "
         f"}})({args})"
     )
     return {"value": Js(written)}
@@ -414,6 +419,13 @@ FORMAT: Final = Input(
 LOCALE: Final = Input("locale", "Locale", TEXT, "")
 DEFAULT_LOCALE: Final = "en-GB"
 STYLES: Final = ChoiceType(options=("Short", "Medium", "Long", "Full"))
+_LOCALE_EXTENSION: Final = re.compile(r"-[a-zA-Z0-9]-")
+_PERSIAN_MONTHS: Final = cast(
+    Mapping[int, str], get_month_names("wide", locale="fa_IR")
+)
+_JS_PERSIAN_MONTHS: Final = literal(
+    tuple(_PERSIAN_MONTHS[month] for month in range(1, 13))
+)
 
 
 def _format_sockets(context: SocketsContext) -> Sockets:
@@ -426,8 +438,11 @@ def _format_sockets(context: SocketsContext) -> Sockets:
 
 
 def _locale(name: str) -> Locale:
+    base = _LOCALE_EXTENSION.split(
+        name.strip(JS_WHITESPACE).replace("_", "-"), maxsplit=1
+    )[0]
     try:
-        return Locale.parse(name or DEFAULT_LOCALE, sep="-")
+        return Locale.parse(base or DEFAULT_LOCALE, sep="-")
     except ValueError, UnknownLocaleError:
         return Locale.parse(DEFAULT_LOCALE, sep="-")
 
@@ -439,9 +454,7 @@ def _format(context: EvaluateContext) -> Mapping[str, Value]:
     mode = context.inputs["mode"]
     if mode == "ISO":
         return {"text": iso_date(value)}
-    locale = _locale(
-        text(context.inputs["locale"]).strip(JS_WHITESPACE).replace("_", "-")
-    )
+    locale = _locale(text(context.inputs["locale"]))
     style: Literal["short", "medium", "long", "full"]
     match context.properties["style"]:
         case "Short":
@@ -472,11 +485,19 @@ def _format_code(context: CodeContext) -> Mapping[str, Code]:
         "((value, mode, locale, style) => { "
         + JS_READ_DATE
         + 'const date = read(value); if (!date) return ""; if (mode === "ISO") return date.toISOString(); '
-        + f'const fallback = {literal(DEFAULT_LOCALE)}; locale = locale?.trim().replaceAll("_", "-") || fallback; '
+        + f'const fallback = {literal(DEFAULT_LOCALE)}; locale = locale?.trim().replaceAll("_", "-").split(/{_LOCALE_EXTENSION.pattern}/u, 1)[0] || fallback; '
         "try { locale = globalThis.Intl.DateTimeFormat.supportedLocalesOf(locale)[0] ?? fallback; } catch { locale = fallback; } "
-        "const render = (options) => new globalThis.Intl.DateTimeFormat(locale, "
-        '{...options, calendar: "gregory", numberingSystem: "latn", timeZone: "UTC"}).format(date).replace(/[\\u00a0\\u202f]/g, " "); '
-        'const time = () => render({timeStyle: "short"}); if (mode === "Time only") return time(); '
+        'const plainSpaces = (text) => text.replace(/[\\u00a0\\u202f]/g, " "); '
+        "const render = (options) => { const formatter = new globalThis.Intl.DateTimeFormat(locale, "
+        '{...options, calendar: "gregory", numberingSystem: "latn", timeZone: "UTC"}); '
+        # Babel and Intl can carry different versions of the same locale data.
+        'if (/^fa(?:-IR)?$/u.test(locale) && (options.dateStyle === "long" || options.dateStyle === "full")) { '
+        f"const month = {_JS_PERSIAN_MONTHS}[date.getUTCMonth()]; "
+        'return plainSpaces(formatter.formatToParts(date).map(part => part.type === "month" ? month : part.value).join("")); } '
+        "return plainSpaces(formatter.format(date)); }; "
+        'const time = () => { const written = render({timeStyle: "short"}); '
+        'return /^th(?:-|$)/u.test(locale) && !written.endsWith(" น.") ? written + " น." : written; }; '
+        'if (mode === "Time only") return time(); '
         'const day = render({dateStyle: (style ?? "Long").toLowerCase()}); '
         f'return mode === "Date and time" ? day + ", " + time() : day; }})({args}, {style})'
     )

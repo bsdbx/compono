@@ -661,7 +661,6 @@ def test_every_kind_of_value_fits_its_type() -> None:
         ("table", TAG, "isn't a Choice"),
         ("tomorrow", DateType(), "isn't a date"),
         ({"title": 1}, ObjectType(fields={"title": TEXT}), "isn't a Text"),
-        ([1], AnyType(), "can't be a list"),
         ("div", ElementType(), "isn't an Element"),
         ("div", SlotType(), "isn't a Slot"),
     ],

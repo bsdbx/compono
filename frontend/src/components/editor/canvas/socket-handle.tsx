@@ -1,5 +1,5 @@
 import { Handle, Position } from "@xyflow/react";
-import { WIRE_COLOR } from "./accepts";
+import { socketColor } from "./accepts";
 import type { SocketType } from "./graph";
 import { flowHandle } from "./wiring";
 
@@ -28,7 +28,7 @@ export function SocketHandle({
   invisible?: boolean;
 }) {
   const kind = socket?.kind ?? "any";
-  const color = WIRE_COLOR[kind];
+  const color = socketColor(socket);
   return (
     <Handle
       type={type}
@@ -49,7 +49,7 @@ export function SocketHandle({
       >
         <span
           data-socket-kind={kind}
-          className="pointer-events-none block shrink-0 rounded-full"
+          className={`pointer-events-none block shrink-0 ${kind === "list" && !pill ? "rounded-[3px]" : "rounded-full"}`}
           style={{
             width: pill ? 8 : 10,
             height:

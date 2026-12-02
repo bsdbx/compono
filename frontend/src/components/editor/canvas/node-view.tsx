@@ -420,7 +420,10 @@ function NodeViewContent({ id, selected }: NodeProps<CanvasNode>) {
     <NodeFrame
       node={node}
       typeName={
-        nodeType?.name ?? (isComponentNode(node.type) ? "Component" : node.type)
+        node.type === "repeat-input"
+          ? "Repeat Input"
+          : (nodeType?.name ??
+            (isComponentNode(node.type) ? "Component" : node.type))
       }
       selected={selected}
       error={Boolean(error)}

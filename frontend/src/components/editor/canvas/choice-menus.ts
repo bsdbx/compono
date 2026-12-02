@@ -44,6 +44,7 @@ const MENUS: Readonly<Record<string, Readonly<Record<string, ChoiceMenu>>>> = {
     },
     role: {
       search: "Search roles",
+      names: { "": "Default (from tag)" },
       groups: {
         General: ["", "none", "presentation"],
         Landmarks: ["banner", "contentinfo", "main", "navigation", "region"],
@@ -91,6 +92,13 @@ const MENUS: Readonly<Record<string, Readonly<Record<string, ChoiceMenu>>>> = {
     mode: { search: "Search formats" },
     style: { search: "Search styles" },
   },
+  list: { item_type: { search: "Search item types" } },
+  map: { field: { search: "Search fields" } },
+  filter: {
+    op: { search: "Search checks" },
+    field: { search: "Search fields" },
+  },
+  sort: { field: { search: "Search fields" } },
   number: {
     subtype: { search: "Search subtypes", names: { Number: "Decimal" } },
   },

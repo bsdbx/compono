@@ -368,6 +368,82 @@ def test_an_old_number_preset_loads_as_an_editable_value(
     assert acme_.card.graph == legacy
 
 
+def test_a_saved_element_with_a_language_wire_still_renders_and_exports(
+    client: TestClient, session: Session
+) -> None:
+    acme_ = acme(client, session)
+    element: dict[str, object] = {
+        "id": "element",
+        "type": "element",
+        "values": {"text": "Pro"},
+        "properties": {"lang": "uk", "title": "Plan"},
+        "exposed": ["lang", "title"],
+        "propertyOrder": ["lang", "title"],
+    }
+    source = {"id": "text", "type": "text", "properties": {"value": "Details"}}
+    output = {"id": "out", "type": "component-output"}
+    title = {
+        "id": "title",
+        "from": {"node": "text", "socket": "value"},
+        "to": {"node": "element", "socket": "title"},
+    }
+    render = {
+        "id": "render",
+        "from": {"node": "element", "socket": "element"},
+        "to": {"node": "out", "socket": "render"},
+    }
+    retired = {
+        **title,
+        "id": "lang",
+        "to": {"node": "element", "socket": "lang"},
+    }
+    legacy: dict[str, object] = {
+        "nodes": [source, element, output],
+        "wires": [retired, title, render],
+    }
+    acme_.card.graph = legacy
+    session.flush()
+    path = f"{COMPONENTS}/{acme_.card.id}"
+
+    opened = Component.model_validate_json(client.get(path).text)
+    assert opened.graph == {
+        "nodes": [
+            source,
+            {
+                **element,
+                "properties": {"title": "Plan"},
+                "exposed": ["title"],
+                "propertyOrder": ["title"],
+            },
+            output,
+        ],
+        "wires": [title, render],
+    }
+
+    preview = Evaluated.model_validate_json(
+        client.post(f"{path}/evaluate", json=legacy).text
+    )
+    assert preview.wires == {}
+    assert preview.rendered == {
+        "tag": "div",
+        "key": "",
+        "className": "",
+        "attributes": {"title": "Details"},
+        "children": ["Pro"],
+    }
+    payload: dict[str, object] = {"name": "Plan", "graph": legacy}
+    code = GeneratedCode.model_validate_json(
+        client.post(f"{path}/code", json=payload).text
+    )
+    assert code.errors == []
+    assert code.code is not None and '<div title="Details">Pro</div>' in code.code
+    listed = TypeAdapter(list[NodeTypeInfo]).validate_json(
+        client.get(f"{path}/node-types").text
+    )
+    element_type = next(each for each in listed if each.type == "element")
+    assert "lang" not in {prop.id for prop in element_type.properties}
+
+
 def test_node_display_names_survive_saving_and_reopening(
     client: TestClient, session: Session
 ) -> None:

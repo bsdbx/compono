@@ -8,13 +8,13 @@ import {
 } from "react";
 import type { NodeTypeInfo } from "@/api/types";
 import { cn } from "@/lib/utils";
-import { accepts, SOCKET_COLOR } from "./accepts";
+import { accepts, socketColor } from "./accepts";
 import { addRow, OBJECT_FIELD_SOCKET, type SocketType } from "./graph";
 
 /** A node type to add, and the input a wire goes into, when it comes from a wire. */
 export type Choice = { nodeType: NodeTypeInfo; input?: string };
 
-type Option = Choice & { label?: string; color?: string };
+type Option = Choice & { label?: string; socket?: SocketType };
 
 /** The input of the node type that takes a wire of the type, if any: an input, or a group's Add row. */
 function inputFor(
@@ -26,7 +26,6 @@ function inputFor(
       nodeType,
       input: OBJECT_FIELD_SOCKET,
       label: "Field",
-      color: SOCKET_COLOR.any,
     };
   }
   const input = nodeType.sockets.inputs.find((each) =>
@@ -40,7 +39,8 @@ function inputFor(
       nodeType,
       input: input.id,
       label: input.label,
-      color: SOCKET_COLOR[input.type.kind ?? "any"],
+      socket:
+        input.type.kind === "list" && from.kind === "list" ? from : input.type,
     };
   }
   if (group) {
@@ -48,7 +48,8 @@ function inputFor(
       nodeType,
       input: addRow(group.id),
       label: group.item_label ?? group.label,
-      color: SOCKET_COLOR[group.type.kind ?? "any"],
+      socket:
+        group.type.kind === "list" && from.kind === "list" ? from : group.type,
     };
   }
   return undefined;
@@ -116,7 +117,14 @@ function OptionRow({
       </span>
       {option.label ? (
         <span className="flex shrink-0 items-center gap-2 text-subtle-foreground">
-          <span className={cn("size-2 rounded-full", option.color)} />
+          <span
+            aria-hidden
+            className={cn(
+              "size-2",
+              option.socket?.kind === "list" ? "rounded-[2px]" : "rounded-full",
+            )}
+            style={{ background: socketColor(option.socket) }}
+          />
           {option.label}
         </span>
       ) : showCategory ? (

@@ -9,10 +9,20 @@ from compono.graph.node_types import (
     COMPONENT_TYPE_PREFIX,
     EvaluateContext,
     Input,
+    Iterations,
     NodeError,
     NodeType,
     Sockets,
     SocketsContext,
+)
+from compono.graph.repeats import (
+    REPEAT_INPUT,
+    REPEAT_OUTPUT,
+    Zone,
+    carry_value,
+    crosses_zone,
+    loop_items,
+    zones_of,
 )
 from compono.graph.sockets import AnyType, ChoiceType, SocketType, accepts, name_of
 from compono.graph.values import Value, from_json
@@ -67,29 +77,89 @@ def evaluate(
     node_types: Mapping[str, NodeType],
     *,
     prop_values: Mapping[str, Value] | None = None,
+    iterations: Iterations | None = None,
 ) -> Evaluation:
     """Evaluates every node of the graph. A wire that can't be used is refused and left out, with the reason."""
     refused: dict[str, str] = {}
     nodes = _nodes(graph, node_types)
-    wires = _wires(graph, nodes, refused)
-    order = _order(nodes, wires)
+    zones = zones_of(node.node for node in nodes.values())
+    entries = {zone.entry.id for zone in zones.values()}
+    for id_, node in nodes.items():
+        zone = zones.get(id_)
+        if zone is not None:
+            update: dict[str, object] = {"fields": zone.entry.fields}
+            node.node = node.node.model_copy(update=update)
+        elif (
+            node.node.type == REPEAT_OUTPUT
+            or node.node.type == REPEAT_INPUT
+            and id_ not in entries
+        ):
+            node.error = "Repeat Zone needs a matching input and output"
+    dependencies = {id_: (zone.entry.id, *zone.members) for id_, zone in zones.items()}
+    wires = _wires(graph, nodes, refused, dependencies)
+    structural = dict(refused)
+    order = _order(nodes, wires, dependencies)
+    templates = {
+        id_: replace(node) for id_, node in nodes.items() if node.node.zone is not None
+    }
+    incoming: dict[str, list[Wire]] = {}
+    for wire in graph.wires:
+        incoming.setdefault(wire.to.node, []).append(wire)
 
     outputs: dict[str, Mapping[str, Value]] = {}
     inputs: dict[str, Mapping[str, Value]] = {}
     choice_options: dict[str, tuple[str, ...]] = {}
+    budget = iterations if iterations is not None else Iterations()
     for node_id in order:
         node = nodes[node_id]
         _sockets(
-            node, nodes, wires.get(node_id, []), outputs, refused, choice_options, graph
+            node,
+            nodes,
+            wires.get(node_id, []),
+            outputs,
+            refused,
+            choice_options,
+            graph,
+            prop_values,
         )
-        outputs[node_id], inputs[node_id] = _values(
-            node, nodes, outputs, graph, prop_values
-        )
+        zone = zones.get(node_id)
+        if zone is not None:
+            try:
+                values = _repeat(
+                    zone,
+                    order,
+                    templates,
+                    nodes,
+                    wires,
+                    incoming,
+                    structural,
+                    refused,
+                    outputs,
+                    inputs,
+                    graph,
+                    prop_values,
+                    node_types,
+                    budget,
+                )
+            except NodeError as error:
+                node.error = str(error)
+                values = {}
+            outputs[node_id] = inputs[node_id] = values
+        else:
+            outputs[node_id], inputs[node_id] = _values(
+                node,
+                nodes,
+                outputs,
+                graph,
+                prop_values,
+                node_types,
+                Iterations() if node.node.zone is not None else budget,
+            )
 
     inactive = {
-        (node_id, socket.id)
+        (node_id, socket)
         for node_id, node in nodes.items()
-        for socket in node.sockets.inactive_inputs
+        for socket in _inactive_sockets(node)
     }
     return Evaluation(
         nodes={
@@ -153,17 +223,25 @@ def _properties(node: Node, node_type: NodeType) -> dict[str, Value]:
 
 
 def _wires(
-    graph: Graph, nodes: Mapping[str, _Node], refused: dict[str, str]
+    graph: Graph,
+    nodes: Mapping[str, _Node],
+    refused: dict[str, str],
+    dependencies: Mapping[str, tuple[str, ...]],
 ) -> dict[str, list[Wire]]:
     """The wires into each node, by node. Refuses wires between missing nodes, a second wire into an input, and wires that make a loop."""
     into: dict[str, list[Wire]] = {}
     taken: set[tuple[str, str]] = set()
     # The nodes each node passes values to, to find loops
     after: dict[str, set[str]] = {node_id: set() for node_id in nodes}
+    for end, sources in dependencies.items():
+        for start in sources:
+            after[start].add(end)
     for wire in graph.wires:
         start, end = wire.from_.node, wire.to.node
         if start not in nodes or end not in nodes:
             refused[wire.id] = "It runs from or to a node that isn't there"
+        elif crosses_zone(nodes[start].node, nodes[end].node):
+            refused[wire.id] = "Use Repeat Output to send values out of the zone"
         elif (end, wire.to.socket) in taken:
             refused[wire.id] = "Its input already has a wire"
         elif start == end or _reaches(end, start, after):
@@ -189,7 +267,11 @@ def _reaches(start: str, goal: str, after: Mapping[str, set[str]]) -> bool:
     return False
 
 
-def _order(nodes: Mapping[str, _Node], wires: Mapping[str, list[Wire]]) -> list[str]:
+def _order(
+    nodes: Mapping[str, _Node],
+    wires: Mapping[str, list[Wire]],
+    dependencies: Mapping[str, tuple[str, ...]],
+) -> list[str]:
     """Every node after the nodes it takes values from, otherwise in the graph's order."""
     order: list[str] = []
     placed: set[str] = set()
@@ -200,11 +282,118 @@ def _order(nodes: Mapping[str, _Node], wires: Mapping[str, list[Wire]]) -> list[
         placed.add(node_id)
         for wire in wires.get(node_id, []):
             place(wire.from_.node)
+        for source in dependencies.get(node_id, ()):
+            place(source)
         order.append(node_id)
 
     for node_id in nodes:
         place(node_id)
     return order
+
+
+def _repeat(
+    zone: Zone,
+    order: list[str],
+    templates: Mapping[str, _Node],
+    nodes: Mapping[str, _Node],
+    wires: Mapping[str, list[Wire]],
+    incoming: Mapping[str, list[Wire]],
+    structural: Mapping[str, str],
+    refused: Mapping[str, str],
+    outputs: Mapping[str, Mapping[str, Value]],
+    inputs: Mapping[str, Mapping[str, Value]],
+    graph: Graph,
+    prop_values: Mapping[str, Value] | None,
+    node_types: Mapping[str, NodeType],
+    budget: Iterations,
+) -> dict[str, Value]:
+    entry_id, exit_id = zone.entry.id, zone.exit.id
+    _check_repeat_inputs(entry_id, nodes, incoming, refused)
+    sequence, count = loop_items(inputs[entry_id])
+    state = {name: inputs[entry_id].get(name) for name in zone.variable_ids}
+    budget.consume(count)
+    if not count or not state:
+        return state
+
+    body = tuple(id_ for id_ in order if id_ in zone.members)
+    scoped_wires = {
+        wire.id for id_ in (*body, exit_id) for wire in incoming.get(id_, [])
+    }
+    fixed_refusals = {
+        id_: reason for id_, reason in refused.items() if id_ not in scoped_wires
+    }
+    fixed_refusals.update(structural)
+    stage_nodes = dict(nodes)
+    stage_outputs = dict(outputs)
+    for iteration in range(count):
+        stage_outputs[entry_id] = dict(
+            state, iteration=iteration, item=sequence[iteration] if sequence else None
+        )
+        stage_refused = dict(fixed_refusals)
+        choices: dict[str, tuple[str, ...]] = {}
+        try:
+            for id_ in (*body, exit_id):
+                stage = stage_nodes[id_] = replace(templates[id_])
+                _sockets(
+                    stage,
+                    stage_nodes,
+                    wires.get(id_, []),
+                    stage_outputs,
+                    stage_refused,
+                    choices,
+                    graph,
+                    prop_values,
+                )
+                if id_ != exit_id:
+                    stage_outputs[id_], _ = _values(
+                        stage,
+                        stage_nodes,
+                        stage_outputs,
+                        graph,
+                        prop_values,
+                        node_types,
+                        budget,
+                    )
+
+            _check_repeat_inputs(exit_id, stage_nodes, incoming, stage_refused)
+
+            updates = stage_nodes[exit_id].wires or {}
+            state = {
+                name: carry_value(
+                    state[name], stage_outputs[link.from_.node].get(link.from_.socket)
+                )
+                if (link := updates.get(name)) is not None
+                else state[name]
+                for name in zone.variable_ids
+            }
+        except NodeError as error:
+            raise NodeError(f"Iteration {iteration}: {error}") from error
+    return state
+
+
+def _check_repeat_inputs(
+    start: str,
+    nodes: Mapping[str, _Node],
+    incoming: Mapping[str, list[Wire]],
+    refused: Mapping[str, str],
+) -> None:
+    pending = [start]
+    visited: set[str] = set()
+    while pending:
+        id_ = pending.pop()
+        if id_ in visited:
+            continue
+        visited.add(id_)
+        node = nodes[id_]
+        if node.error:
+            raise NodeError(node.error)
+        if id_ != start and node.node.type == REPEAT_OUTPUT:
+            continue
+        inactive = _inactive_sockets(node)
+        for wire in incoming.get(id_, []):
+            if wire.id in refused and wire.to.socket not in inactive:
+                raise NodeError(refused[wire.id])
+        pending.extend(wire.from_.node for wire in (node.wires or {}).values())
 
 
 def _sockets(
@@ -215,6 +404,7 @@ def _sockets(
     refused: dict[str, str],
     choice_options: dict[str, tuple[str, ...]],
     graph: Graph,
+    prop_values: Mapping[str, Value] | None,
 ) -> None:
     """Works out the node's sockets from its properties and the types wired into it, then refuses the wires that don't fit."""
     # What each wire brings from the nodes already evaluated
@@ -252,6 +442,8 @@ def _sockets(
                     props=graph.props,
                     wired_values=wired_values,
                     fields=node.node.fields,
+                    prop_values=prop_values,
+                    exposed=node.node.exposed,
                 )
             )
             node.sockets = _with_exposed(node, sockets)
@@ -260,7 +452,7 @@ def _sockets(
             node.error = str(error)
 
     accepted: dict[str, Wire] = {}
-    inactive = {socket.id for socket in node.sockets.inactive_inputs}
+    inactive = _inactive_sockets(node)
     for wire in candidates:
         reason = _refusal(
             wire,
@@ -305,10 +497,18 @@ def _input_type(node: _Node, socket: str) -> SocketType | None:
             return each.type
     # A row of a group, like children/<row id>
     group, _, row = socket.partition("/")
-    for socket_group in node.sockets.groups:
+    for socket_group in (*node.sockets.groups, *node.sockets.inactive_groups):
         if socket_group.id == group and row in node.node.groups.get(group, []):
             return socket_group.type
     return None
+
+
+def _inactive_sockets(node: _Node) -> set[str]:
+    return {socket.id for socket in node.sockets.inactive_inputs} | {
+        f"{group.id}/{row}"
+        for group in node.sockets.inactive_groups
+        for row in node.node.groups.get(group.id, [])
+    }
 
 
 def _refusal(
@@ -338,7 +538,10 @@ def _refusal(
             options = tuple(
                 option for option in output.options if option in into.options
             )
-            if len(options) < len(output.options):
+            if start.node.type == "choice" and "value" in (start.wires or {}):
+                # A Choice fed by Text can produce values beyond the current sample.
+                choice_options[wire.id] = into.options
+            elif len(options) < len(output.options):
                 choice_options[wire.id] = options
             return None
         label = next(
@@ -364,6 +567,8 @@ def _values(
     outputs: Mapping[str, Mapping[str, Value]],
     graph: Graph,
     prop_values: Mapping[str, Value] | None,
+    node_types: Mapping[str, NodeType],
+    iterations: Iterations,
 ) -> tuple[Mapping[str, Value], Mapping[str, Value]]:
     """The node's outputs and the inputs they came from, or neither if it, or a node before it, has an error."""
     wires = node.wires or {}
@@ -419,6 +624,8 @@ def _values(
                 fields=node.node.fields,
                 input_sockets=node.sockets.inputs,
                 prop_values=prop_values,
+                node_types=node_types,
+                iterations=iterations,
             )
         )
     except NodeError as error:
