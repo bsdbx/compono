@@ -279,6 +279,11 @@ def test_compono_node_types_say_where_they_belong(
         ("case", "Text", False),
         ("trim", "Text", False),
         ("pad", "Text", False),
+        ("repeat", "Text", False),
+        ("search", "Text", False),
+        ("replace", "Text", False),
+        ("pattern", "Text", False),
+        ("format-number", "Text", False),
     ]
     assert [(each.id, each.on_node) for each in listed["number"].properties] == [
         ("subtype", False),

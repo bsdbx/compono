@@ -71,6 +71,15 @@ const FIELD_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
     case: { text: "Text to change" },
     trim: { text: "Text to trim" },
     pad: { text: "Text to pad", length: "Target length", fill: "Padding text" },
+    repeat: { text: "Text to repeat", count: "Number of copies" },
+    search: { text: "Text to search", search: "Text to find" },
+    replace: {
+      text: "Text to edit",
+      find: "Text or pattern",
+      replacement: "Empty removes the match",
+    },
+    pattern: { text: "Text to match", pattern: "\\d+" },
+    "format-number": { currency: "Currency code" },
   };
 
 const KINDS: Readonly<Record<string, string>> = {

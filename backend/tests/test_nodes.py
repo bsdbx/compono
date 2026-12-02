@@ -109,6 +109,11 @@ def test_the_node_types_and_their_categories() -> None:
         ("case", "Text"),
         ("trim", "Text"),
         ("pad", "Text"),
+        ("repeat", "Text"),
+        ("search", "Text"),
+        ("replace", "Text"),
+        ("pattern", "Text"),
+        ("format-number", "Text"),
     ]
 
 
@@ -545,6 +550,11 @@ def test_values_set_on_a_node_show_there() -> None:
         "case": [],
         "trim": [],
         "pad": [],
+        "repeat": [],
+        "search": [],
+        "replace": [],
+        "pattern": [],
+        "format-number": [],
     }
 
 
@@ -1521,6 +1531,138 @@ def test_pad_rejects_an_oversized_wired_length() -> None:
         evaluation.nodes["pad"].error
         == "Length must be a whole number from 0 to 100000"
     )
+
+
+def test_repeat_uses_a_wired_count_and_bounds_the_result() -> None:
+    evaluation = run(
+        [
+            node("count", "number", properties={"subtype": "Integer", "value": 4}),
+            node("small", "repeat", values={"text": "na"}),
+            node("large", "repeat", values={"text": "na", "count": 100_000}),
+        ],
+        [wire("count", "count.value", "small.count")],
+    )
+    assert output(evaluation, "small", "text") == "nananana"
+    assert (
+        evaluation.nodes["large"].error == "Repeat can produce up to 100000 characters"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "needle", "label", "expected"),
+    [
+        ("Includes", "plan", "Found", True),
+        ("Starts with", "🚀", "Found", True),
+        ("Ends with", "Plan", "Found", False),
+        ("Index of", "plan", "Index", 5),
+        ("Index of", "missing", "Index", -1),
+    ],
+)
+def test_search_uses_the_selected_operation(
+    mode: str, needle: str, label: str, expected: Value
+) -> None:
+    evaluation = run(
+        [
+            node(
+                "find",
+                "search",
+                values={"text": "🚀Pro plan", "search": needle},
+                properties={"op": mode},
+            )
+        ]
+    )
+    assert evaluation.nodes["find"].sockets.outputs[0].label == label
+    assert output(evaluation, "find", "result") == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "find", "replacement", "all_matches", "expected"),
+    [
+        ("Plain text", "plan", "tier", False, "Pro tier plan"),
+        ("Plain text", "plan", "$&", True, "Pro $& $&"),
+        ("Pattern", r"\s+", "-", True, "Pro-plan-plan"),
+        ("Pattern", r"\s+", "-", False, "Pro-plan plan"),
+        ("Pattern", r"$", "!", True, "Pro plan plan!"),
+    ],
+)
+def test_replace_handles_literal_text_and_patterns(
+    mode: str, find: str, replacement: str, all_matches: bool, expected: str
+) -> None:
+    evaluation = run(
+        [
+            node(
+                "replace",
+                "replace",
+                values={
+                    "mode": mode,
+                    "text": "Pro plan plan",
+                    "find": find,
+                    "replacement": replacement,
+                },
+                properties={"all": all_matches},
+            )
+        ]
+    )
+    assert output(evaluation, "replace", "text") == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "pattern", "expected"),
+    [
+        ("Test", r"\d+", True),
+        ("First match", r"\d+", "1042"),
+        ("First match", r"^\d+", None),
+    ],
+)
+def test_pattern_tests_or_extracts_the_first_match(
+    mode: str, pattern: str, expected: Value
+) -> None:
+    evaluation = run(
+        [
+            node(
+                "match",
+                "pattern",
+                values={"text": "Order 1042", "pattern": pattern},
+                properties={"op": mode},
+            )
+        ]
+    )
+    assert output(evaluation, "match", "result") == expected
+
+
+def test_invalid_patterns_report_a_node_error() -> None:
+    evaluation = run([node("match", "pattern", values={"pattern": "["})])
+    assert evaluation.nodes["match"].error == "Invalid or unsupported pattern"
+
+
+@pytest.mark.parametrize(
+    ("mode", "value", "currency", "expected"),
+    [
+        ("Decimal", 1299.42, "", "1,299.42"),
+        ("Currency", 1299, "USD", "$1,299.00"),
+        ("Currency", 1299.5, "jpy", "¥1,300"),
+        ("Percent", 0.42, "", "42%"),
+        ("Compact", 12500, "", "12.5K"),
+        ("Compact", 999999, "", "1M"),
+    ],
+)
+def test_format_number_uses_a_fixed_format_and_only_shows_currency_when_needed(
+    mode: str, value: float, currency: str, expected: str
+) -> None:
+    evaluation = run(
+        [
+            node(
+                "formatted",
+                "format-number",
+                values={"mode": mode, "number": value, "currency": currency},
+            )
+        ]
+    )
+    inputs = {each.id for each in evaluation.nodes["formatted"].sockets.inputs}
+    assert inputs == (
+        {"mode", "number", "currency"} if mode == "Currency" else {"mode", "number"}
+    )
+    assert output(evaluation, "formatted", "text") == expected
 
 
 @pytest.mark.parametrize(
