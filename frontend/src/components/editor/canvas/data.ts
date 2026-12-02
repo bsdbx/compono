@@ -1,13 +1,38 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { evaluateGraph, generateCode } from "@/api/client";
+import { use, useEffect, useMemo, useState } from "react";
+import { evaluateGraph, generateCode, listNodeTypes } from "@/api/client";
 import { listNodeTypesOptions } from "@/api/queries";
 import type { Evaluated, GeneratedCode, NodeTypeInfo } from "@/api/types";
+import { ComponentLibraryContext, isComponentNode } from "../component-node";
 import type { Graph } from "./graph";
 
-/** Every node type, by type. They don't change while the app runs. */
+function useLibrary() {
+  const library = use(ComponentLibraryContext);
+  const sources = library?.components?.filter(
+    (component) => component.id !== library.path.component_id,
+  );
+  return {
+    path: library?.path,
+    revision: sources?.map(({ id, name, updated_at }) => [
+      id,
+      name,
+      updated_at,
+    ]),
+  };
+}
+
+/** Built-in node types and the saved components available in this project. */
 export function useNodeTypes(): ReadonlyMap<string, NodeTypeInfo> | undefined {
-  const { data } = useQuery({ ...listNodeTypesOptions(), staleTime: Infinity });
+  const { path, revision } = useLibrary();
+  const builtIn = useQuery({ ...listNodeTypesOptions(), staleTime: Infinity });
+  const project = useQuery({
+    queryKey: ["projectNodeTypes", path, revision],
+    enabled: path !== undefined && Boolean(revision?.length),
+    queryFn: async ({ signal }) =>
+      (await listNodeTypes({ path, signal, throwOnError: true })).data,
+    staleTime: Infinity,
+  });
+  const data = project.data ?? builtIn.data;
   return useMemo(
     () =>
       data === undefined
@@ -55,10 +80,15 @@ function useSettled<T>(value: T, delay: number): T {
 /** The API's evaluation of the graph, again whenever what it depends on changes. Moving nodes doesn't. */
 export function useEvaluation(graph: Graph | undefined): Evaluated | undefined {
   const settled = useSettled(graph && meaning(graph), EVALUATE_DELAY);
+  const library = useLibrary();
+  const path = settled?.nodes.some(({ type }) => isComponentNode(type))
+    ? library.path
+    : undefined;
   const { data } = useQuery({
-    queryKey: ["evaluate", settled],
+    queryKey: ["evaluate", settled, path, path && library.revision],
     queryFn: async () => {
       const { data } = await evaluateGraph({
+        path,
         body: settled as unknown as Graph,
         throwOnError: true,
       });
@@ -77,10 +107,15 @@ export function useGeneratedCode(
   name: string,
 ): GeneratedCode | undefined {
   const settled = useSettled(graph && meaning(graph), EVALUATE_DELAY);
+  const library = useLibrary();
+  const path = settled?.nodes.some(({ type }) => isComponentNode(type))
+    ? library.path
+    : undefined;
   const { data } = useQuery({
-    queryKey: ["code", name, settled],
+    queryKey: ["code", name, settled, path, path && library.revision],
     queryFn: async () => {
       const { data } = await generateCode({
+        path,
         body: { name, graph: settled as unknown as Graph },
         throwOnError: true,
       });

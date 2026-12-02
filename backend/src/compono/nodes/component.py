@@ -52,6 +52,8 @@ def _input_sockets(context: SocketsContext) -> Sockets:
 
 
 def _input_values(context: EvaluateContext) -> Mapping[str, Value]:
+    if context.prop_values is not None:
+        return context.prop_values
     # In the Preview, each prop is its default, or Nothing without one
     return {prop.id: from_json(prop.default, prop.type) for prop in context.props}
 

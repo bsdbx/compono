@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,10 @@ from compono.api.components import (
     Saved,
     ScreenSize,
 )
+from compono.api.graphs import Evaluated, GeneratedCode, NodeTypeInfo
 from compono.api.projects import Project
+from compono.graph.library import component_type
+from compono.graph.sockets import ElementType, TextType
 from compono.models import ProjectRole, TeamRole
 from compono.nodes.component import new_graph
 
@@ -416,6 +419,156 @@ def test_a_save_from_an_old_version_is_a_conflict(
         client.get(f"{COMPONENTS}/{acme_.card.id}").text
     )
     assert (opened.graph, opened.version) == (GRAPH, 2)
+
+
+def wire(wire_id: str, start: str, end: str) -> JsonValue:
+    start_node, start_socket = start.split(".", 1)
+    end_node, end_socket = end.split(".", 1)
+    return {
+        "id": wire_id,
+        "from": {"node": start_node, "socket": start_socket},
+        "to": {"node": end_node, "socket": end_socket},
+    }
+
+
+def heading_graph(tag: str) -> dict[str, JsonValue]:
+    return {
+        "props": [
+            {
+                "id": "p1",
+                "name": "title",
+                "type": {"kind": "text"},
+                "default": "Welcome",
+            }
+        ],
+        "nodes": [
+            {"id": "input", "type": "component-input"},
+            {"id": "heading", "type": "element", "values": {"tag": tag}},
+            {"id": "output", "type": "component-output"},
+        ],
+        "wires": [
+            wire("title", "input.p1", "heading.text"),
+            wire("render", "heading.element", "output.render"),
+        ],
+    }
+
+
+def component_node_graph(source: UUID) -> dict[str, JsonValue]:
+    return {
+        "nodes": [
+            {"id": "child", "type": component_type(source)},
+            {"id": "output", "type": "component-output"},
+        ],
+        "wires": [wire("render", "child.element", "output.render")],
+    }
+
+
+def test_component_nodes_use_the_source_props_and_current_saved_graph(
+    client: TestClient, session: Session
+) -> None:
+    project = acme(client, session)
+    source = components.create_component(session, project.marketing, "Heading")
+    assert save(client, source.id, content(1, heading_graph("h2"))).status_code == 200
+    path = f"{COMPONENTS}/{project.card.id}"
+    listed = TypeAdapter(list[NodeTypeInfo]).validate_json(
+        client.get(f"{path}/node-types").text
+    )
+    reusable = [node for node in listed if node.category == "Components"]
+    assert [(node.type, node.name) for node in reusable] == [
+        (component_type(source.id), "Heading")
+    ]
+    sockets = reusable[0].sockets
+    assert [
+        (each.id, each.label, each.type, each.default) for each in sockets.inputs
+    ] == [("p1", "title", TextType(), "Welcome")]
+    assert [(each.id, each.type) for each in sockets.outputs] == [
+        ("element", ElementType())
+    ]
+
+    graph = component_node_graph(source.id)
+    response = Evaluated.model_validate_json(
+        client.post(f"{path}/evaluate", json=graph).text
+    )
+    assert isinstance(response.rendered, dict)
+    assert (response.rendered["tag"], response.rendered["children"]) == (
+        "h2",
+        ["Welcome"],
+    )
+
+    graph["props"] = [
+        {
+            "id": "caption",
+            "name": "caption",
+            "type": {"kind": "text"},
+            "default": "From parent",
+        }
+    ]
+    graph["nodes"] = [
+        {"id": "input", "type": "component-input"},
+        {
+            "id": "child",
+            "type": component_type(source.id),
+            "values": {"p1": "Fallback"},
+        },
+        {"id": "output", "type": "component-output"},
+    ]
+    graph["wires"] = [
+        wire("caption", "input.caption", "child.p1"),
+        wire("render", "child.element", "output.render"),
+    ]
+    assert save(client, source.id, content(2, heading_graph("h3"))).status_code == 200
+    updated = Evaluated.model_validate_json(
+        client.post(f"{path}/evaluate", json=graph).text
+    )
+    assert isinstance(updated.rendered, dict)
+    assert (updated.rendered["tag"], updated.rendered["children"]) == (
+        "h3",
+        ["From parent"],
+    )
+    request: dict[str, JsonValue] = {"name": "PricingCard", "graph": graph}
+    exported = GeneratedCode.model_validate_json(
+        client.post(f"{path}/code", json=request).text
+    )
+    assert exported.errors == []
+    assert exported.code is not None
+    assert '<h3>{caption ?? "Fallback"}</h3>' in exported.code
+
+
+def test_component_nodes_report_indirect_cycles_and_keep_other_projects_private(
+    client: TestClient, session: Session
+) -> None:
+    project = acme(client, session)
+    source = components.create_component(session, project.marketing, "Heading")
+    assert (
+        save(
+            client, source.id, content(1, component_node_graph(project.card.id))
+        ).status_code
+        == 200
+    )
+    path = f"{COMPONENTS}/{project.card.id}"
+    graph = component_node_graph(source.id)
+    cycle = Evaluated.model_validate_json(
+        client.post(f"{path}/evaluate", json=graph).text
+    )
+    assert cycle.rendered is None
+    assert (
+        cycle.nodes["child"].error
+        == "Using PricingCard here creates a circular component reference"
+    )
+
+    team = session.get_one(models.Team, project.marketing.team_id)
+    other = projects.create_project(session, team, project.mira, "Private", "")
+    private = components.create_component(session, other, "PrivateCard")
+    missing = Evaluated.model_validate_json(
+        client.post(f"{path}/evaluate", json=component_node_graph(private.id)).text
+    )
+    assert missing.nodes["child"].error == "This component is missing or unavailable"
+    assert (
+        client.get(
+            f"/api/teams/acme/projects/private/components/{private.id}/node-types"
+        ).status_code
+        == 404
+    )
 
 
 def test_saving_moves_the_projects_edited_at(

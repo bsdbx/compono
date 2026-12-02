@@ -392,14 +392,33 @@ export const duplicateComponent = (
     options,
   );
 
+type GraphOptions = RequestOptions & {
+  path?:
+    | {
+        team_url: string;
+        project_url: string;
+        component_id: string;
+      }
+    | undefined;
+};
+
+function graphEndpoint(operation: string, path: GraphOptions["path"]) {
+  if (!path) return `/api/${operation}`;
+  return `/api/teams/${encodeURIComponent(path.team_url)}/projects/${encodeURIComponent(path.project_url)}/components/${encodeURIComponent(path.component_id)}/${operation}`;
+}
+
 /** List Node Types. */
-export const listNodeTypes = (options: RequestOptions = {}) =>
-  request<Array<NodeTypeInfo>>("GET", "/api/node-types", options);
+export const listNodeTypes = (options: GraphOptions = {}) =>
+  request<Array<NodeTypeInfo>>(
+    "GET",
+    graphEndpoint("node-types", options.path),
+    options,
+  );
 
 /** Evaluate Graph. */
-export const evaluateGraph = (options: RequestOptions & { body: Graph }) =>
-  request<Evaluated>("POST", "/api/evaluate", options);
+export const evaluateGraph = (options: GraphOptions & { body: Graph }) =>
+  request<Evaluated>("POST", graphEndpoint("evaluate", options.path), options);
 
 /** Generate Code. */
-export const generateCode = (options: RequestOptions & { body: CodeRequest }) =>
-  request<GeneratedCode>("POST", "/api/code", options);
+export const generateCode = (options: GraphOptions & { body: CodeRequest }) =>
+  request<GeneratedCode>("POST", graphEndpoint("code", options.path), options);

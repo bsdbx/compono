@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 
 from compono.graph.model import Graph, Node, Wire
 from compono.graph.node_types import (
+    COMPONENT_TYPE_PREFIX,
     EvaluateContext,
     Input,
     NodeError,
@@ -61,7 +62,12 @@ class _Node:
     wires: dict[str, Wire] | None = None
 
 
-def evaluate(graph: Graph, node_types: Mapping[str, NodeType]) -> Evaluation:
+def evaluate(
+    graph: Graph,
+    node_types: Mapping[str, NodeType],
+    *,
+    prop_values: Mapping[str, Value] | None = None,
+) -> Evaluation:
     """Evaluates every node of the graph. A wire that can't be used is refused and left out, with the reason."""
     refused: dict[str, str] = {}
     nodes = _nodes(graph, node_types)
@@ -76,7 +82,9 @@ def evaluate(graph: Graph, node_types: Mapping[str, NodeType]) -> Evaluation:
         _sockets(
             node, nodes, wires.get(node_id, []), outputs, refused, choice_options, graph
         )
-        outputs[node_id], inputs[node_id] = _values(node, nodes, outputs, graph)
+        outputs[node_id], inputs[node_id] = _values(
+            node, nodes, outputs, graph, prop_values
+        )
 
     inactive = {
         (node_id, socket.id)
@@ -114,7 +122,11 @@ def _nodes(graph: Graph, node_types: Mapping[str, NodeType]) -> dict[str, _Node]
         node_type = node_types.get(node.type)
         evaluated = _Node(node=node, node_type=node_type, properties={})
         if node_type is None:
-            evaluated.error = f"There's no {node.type} node"
+            evaluated.error = (
+                "This component is missing or unavailable"
+                if node.type.startswith(COMPONENT_TYPE_PREFIX)
+                else f"There's no {node.type} node"
+            )
         elif node_type.single and node_type.type in singles:
             evaluated.error = f"A component has one {node_type.name}"
         else:
@@ -351,6 +363,7 @@ def _values(
     nodes: Mapping[str, _Node],
     outputs: Mapping[str, Mapping[str, Value]],
     graph: Graph,
+    prop_values: Mapping[str, Value] | None,
 ) -> tuple[Mapping[str, Value], Mapping[str, Value]]:
     """The node's outputs and the inputs they came from, or neither if it, or a node before it, has an error."""
     wires = node.wires or {}
@@ -405,6 +418,7 @@ def _values(
                 props=graph.props,
                 fields=node.node.fields,
                 input_sockets=node.sockets.inputs,
+                prop_values=prop_values,
             )
         )
     except NodeError as error:
