@@ -22,8 +22,10 @@ import {
   ViewportPortal,
 } from "@xyflow/react";
 import {
+  use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -31,6 +33,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { NodeTypeInfo, Wire } from "@/api/types";
+import {
+  ComponentLibraryContext,
+  componentNodeType,
+  isComponentNode,
+} from "@/components/editor/component-node";
 import type { Content, Draft } from "@/components/editor/draft";
 import {
   DropdownMenuItem,
@@ -75,6 +82,7 @@ import {
 import { History } from "./history";
 import { findNodes, renameMatches } from "./node-find";
 import { NodeFindPanel } from "./node-find-panel";
+import { NODE_DEFAULT_WIDTH } from "./node-size";
 import { GRID_GAP, type SnapGuide, snapPositions } from "./node-snap";
 import { type CanvasNode, NodeView } from "./node-view";
 import { PropertiesPanel, PropertiesPlaceholder } from "./panel";
@@ -108,6 +116,7 @@ type Placement = {
   guides?: readonly SnapGuide[];
   centered?: string;
   before: ReadonlySet<string>;
+  libraryComponent?: string;
 };
 
 /** The wire being dragged, in the color of the socket it comes from. */
@@ -226,6 +235,7 @@ function Flow({
 }) {
   const flow = useReactFlow<CanvasNode>();
   const store = useStoreApi<CanvasNode>();
+  const library = use(ComponentLibraryContext);
   const [rewiring, setRewiring] = useState<Wire>();
   const wireDrag = useRef<{ picked: Wire | undefined; cancelled: boolean }>({
     picked: undefined,
@@ -269,7 +279,9 @@ function Flow({
           : savedGraph,
     [placement, savedGraph, resizing],
   );
-  const evaluation = useEvaluation(graph);
+  const evaluation = useEvaluation(
+    placement?.libraryComponent ? savedGraph : graph,
+  );
   const evaluated = useMemo(
     () => new Map(Object.entries(evaluation?.nodes ?? {})),
     [evaluation],
@@ -627,8 +639,8 @@ function Flow({
     }
   }, [flow]);
 
-  useEffect(() => {
-    function placementAt(pending: Placement, position: XY, snap: boolean) {
+  const placementAt = useCallback(
+    (pending: Placement, position: XY, snap: boolean) => {
       const positions = new Map<string, XY>();
       for (const node of pending.graph.nodes) {
         if (!pending.nodes.has(node.id)) continue;
@@ -645,7 +657,10 @@ function Flow({
         positions.set(pending.centered, {
           x:
             position.x -
-            (node?.measured.width ?? element?.offsetWidth ?? 0) / 2,
+            (node?.measured.width ??
+              element?.offsetWidth ??
+              NODE_DEFAULT_WIDTH) /
+              2,
           y:
             position.y -
             (node?.measured.height ?? element?.offsetHeight ?? 0) / 2,
@@ -654,26 +669,42 @@ function Flow({
       return snap
         ? snapPositions(flow, positions)
         : { positions, offset: { x: 0, y: 0 }, guides: [] };
-    }
+    },
+    [flow],
+  );
 
+  const movePlacement = useCallback(
+    (pending: Placement, position: XY, snapping: boolean): Placement => {
+      const snapped = snapping
+        ? placementAt(pending, position, true)
+        : undefined;
+      return {
+        ...pending,
+        position: snapped
+          ? {
+              x: position.x + snapped.offset.x,
+              y: position.y + snapped.offset.y,
+            }
+          : position,
+        guides: snapped?.guides ?? [],
+      };
+    },
+    [placementAt],
+  );
+
+  const cancelLibraryPlacement = useCallback(() => {
+    if (!placement?.libraryComponent) return;
+    selectNext.current = placement.before;
+    setPlacement(undefined);
+  }, [placement]);
+
+  useEffect(() => {
+    if (placement?.libraryComponent) return;
     function preview(point: XY, snapping: boolean) {
       if (!placement) return;
       const position = flow.screenToFlowPosition(point);
-      const snapped = snapping
-        ? placementAt(placement, position, true)
-        : undefined;
       setPlacement(
-        (current) =>
-          current && {
-            ...current,
-            position: snapped
-              ? {
-                  x: position.x + snapped.offset.x,
-                  y: position.y + snapped.offset.y,
-                }
-              : position,
-            guides: snapped?.guides ?? [],
-          },
+        (current) => current && movePlacement(current, position, snapping),
       );
     }
 
@@ -726,7 +757,7 @@ function Flow({
       window.removeEventListener("keyup", modifier);
       window.removeEventListener("blur", blur);
     };
-  }, [placement, flow, edit]);
+  }, [placement, flow, edit, movePlacement, placementAt]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1013,6 +1044,138 @@ function Flow({
     };
   }
 
+  function componentPlacement(id: string, position: XY): Placement | undefined {
+    if (placement)
+      return placement.libraryComponent === id ? placement : undefined;
+    if (
+      !library ||
+      id === library.path.component_id ||
+      !library.components?.some((component) => component.id === id)
+    )
+      return;
+    const node = newNode(componentNodeType(id), position);
+    return {
+      graph: addNode(latest(), node),
+      nodes: new Set([node.id]),
+      anchor: position,
+      position,
+      centered: node.id,
+      before: new Set(selected),
+      libraryComponent: id,
+    };
+  }
+
+  const placeLibraryComponent = useEffectEvent(
+    (id: string, point: XY, snap: boolean, drop: boolean) => {
+      if (
+        !wrapper.current?.contains(document.elementFromPoint(point.x, point.y))
+      ) {
+        cancelLibraryPlacement();
+        return;
+      }
+      const position = flow.screenToFlowPosition(point);
+      const pending = componentPlacement(id, position);
+      if (!pending) return;
+      if (!placement || drop) selectNext.current = pending.nodes;
+      if (drop) {
+        setSelectedWires(new Set());
+        const { positions } = placementAt(pending, position, snap);
+        edit(() => moveNodes(pending.graph, positions));
+        setPlacement(undefined);
+        return;
+      }
+      if (!placement) {
+        setMenu(undefined);
+        setAdding(undefined);
+      }
+      setPlacement(movePlacement(pending, position, snap));
+    },
+  );
+  const cancelComponentDrag = useEffectEvent(cancelLibraryPlacement);
+  const dragging = library?.dragging;
+  const setDragging = library?.setDragging;
+
+  useEffect(() => {
+    if (!dragging || !setDragging) return;
+    if (hidden) {
+      cancelComponentDrag();
+      setDragging(undefined);
+      return;
+    }
+
+    const { component, pointer, source, start, onDrag } = dragging;
+    const root = document.documentElement;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    let active = false;
+    let point = start;
+
+    function cleanup() {
+      controller.abort();
+      if (active) delete root.dataset.componentDragging;
+      if (source.hasPointerCapture(pointer))
+        source.releasePointerCapture(pointer);
+    }
+
+    function cancel() {
+      cleanup();
+      cancelComponentDrag();
+      setDragging?.(undefined);
+    }
+
+    function move(event: PointerEvent) {
+      if (event.pointerId !== pointer) return;
+      if (!(event.buttons & 1) || !source.isConnected) return cancel();
+      point = { x: event.clientX, y: event.clientY };
+      if (!active) {
+        if (Math.hypot(point.x - start.x, point.y - start.y) < 4) return;
+        active = true;
+        onDrag();
+        source.setPointerCapture(pointer);
+        root.dataset.componentDragging = "";
+      }
+      event.preventDefault();
+      placeLibraryComponent(component, point, event.ctrlKey, false);
+    }
+
+    function release(event: PointerEvent) {
+      if (event.pointerId !== pointer || event.button !== 0) return;
+      if (active) {
+        placeLibraryComponent(
+          component,
+          { x: event.clientX, y: event.clientY },
+          event.ctrlKey,
+          true,
+        );
+      }
+      cleanup();
+      setDragging?.(undefined);
+    }
+
+    function losePointer(event: PointerEvent) {
+      if (event.pointerId === pointer) cancel();
+    }
+
+    function key(event: KeyboardEvent) {
+      if (event.key === "Escape" && active) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        cancel();
+      } else if (event.key === "Control" && active) {
+        placeLibraryComponent(component, point, event.ctrlKey, false);
+      }
+    }
+
+    window.addEventListener("pointermove", move, options);
+    window.addEventListener("pointerup", release, options);
+    window.addEventListener("pointercancel", losePointer, options);
+    source.addEventListener("lostpointercapture", losePointer, options);
+    window.addEventListener("keydown", key, options);
+    window.addEventListener("keyup", key, options);
+    window.addEventListener("blur", cancel, options);
+    return cleanup;
+  }, [dragging, hidden, setDragging]);
+
   // A wire dropped on the canvas offers the nodes that take it
   function onConnectEnd(
     event: MouseEvent | TouchEvent,
@@ -1127,6 +1290,9 @@ function Flow({
       .map((nodeType) => nodeType.type),
   );
   const selected = nodes.filter((node) => node.selected).map((node) => node.id);
+  const addableTypes = [...nodeTypes.values()].filter(
+    (nodeType) => !isComponentNode(nodeType.type),
+  );
 
   function menuItems(open: Menu) {
     switch (open.kind) {
@@ -1169,7 +1335,7 @@ function Flow({
                   embedded
                   x={0}
                   y={0}
-                  nodeTypes={[...nodeTypes.values()]}
+                  nodeTypes={addableTypes}
                   unavailable={unavailable}
                   onChoose={onChoose}
                   onClose={() => setAdding(undefined)}
@@ -1316,7 +1482,7 @@ function Flow({
           }}
         />
         <ReactFlow<CanvasNode>
-          className={placement ? "[&_*]:cursor-grabbing!" : ""}
+          className={placement ? "[&_*]:cursor-grabbing!" : undefined}
           proOptions={{ hideAttribution: true }}
           nodes={nodes}
           edges={edges}
@@ -1501,7 +1667,7 @@ function Flow({
             x={adding.x}
             // A dropped wire meets the menu's edge just below its top
             y={adding.from ? adding.y - 11 : adding.y}
-            nodeTypes={[...nodeTypes.values()]}
+            nodeTypes={addableTypes}
             unavailable={unavailable}
             from={adding.from?.type}
             onChoose={onChoose}

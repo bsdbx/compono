@@ -5,6 +5,7 @@ import {
 } from "@xyflow/react";
 import { memo, type ReactNode, useLayoutEffect } from "react";
 import type { GroupSocket, InputSocket, NodeProperty } from "@/api/types";
+import { isComponentNode } from "@/components/editor/component-node";
 import { cn } from "@/lib/utils";
 import { type ChoiceMenu, choiceMenuOf } from "./choice-menus";
 import { inputsOf, socketsOf, useCanvas, wiredChoices } from "./context";
@@ -418,7 +419,9 @@ function NodeViewContent({ id, selected }: NodeProps<CanvasNode>) {
   return (
     <NodeFrame
       node={node}
-      typeName={nodeType?.name ?? node.type}
+      typeName={
+        nodeType?.name ?? (isComponentNode(node.type) ? "Component" : node.type)
+      }
       selected={selected}
       error={Boolean(error)}
       skipped={evaluated?.skipped ?? false}

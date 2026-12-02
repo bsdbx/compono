@@ -2,6 +2,11 @@
 @import "../../public/fonts/fonts.css";
 @import "./motion.css";
 
+html[data-component-dragging],
+html[data-component-dragging] * {
+  @apply cursor-grabbing!;
+}
+
 @custom-variant dark (&:is(.dark *));
 @custom-variant data-open (
   &:where([data-state="open"], [data-open]:not([data-open="false"]))

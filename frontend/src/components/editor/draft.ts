@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { component as loadComponent, saveComponent } from "@/api/client";
-import { componentQueryKey } from "@/api/queries";
-import type { Component, ScreenSize } from "@/api/types";
+import { componentQueryKey, projectComponentsQueryKey } from "@/api/queries";
+import type { Component, ListedComponent, ScreenSize } from "@/api/types";
 
 /** How long the draft waits after a change before saving, so that typing saves once. */
 export const SAVE_DELAY = 1000;
@@ -94,10 +94,7 @@ export class Draft {
     }
     clearTimeout(open.timer);
     if (open.pending !== undefined && !open.sending) {
-      void saveComponent({
-        path: open.path,
-        body: { version: open.version, ...open.pending },
-      }).catch(() => {});
+      void this.#save(open, open.pending).catch(() => {});
     }
     this.#open = undefined;
     this.#set({ status: "saved", content: undefined });
@@ -156,6 +153,27 @@ export class Draft {
     return this.#snapshot.status !== "saved";
   }
 
+  async #save(open: Open, content: Content) {
+    const response = await saveComponent({
+      path: open.path,
+      body: { version: open.version, ...content },
+    });
+    const { data } = response;
+    if (data) {
+      const { component_id, ...project } = open.path;
+      this.#queryClient.setQueryData<ListedComponent[]>(
+        projectComponentsQueryKey({ path: project }),
+        (components) =>
+          components?.map((component) =>
+            component.id === component_id
+              ? { ...component, updated_at: data.updated_at }
+              : component,
+          ),
+      );
+    }
+    return response;
+  }
+
   async #send(open: Open) {
     clearTimeout(open.timer);
     const content = open.pending;
@@ -168,10 +186,7 @@ export class Draft {
 
     let status: SaveStatus = "saved";
     try {
-      const { data, error } = await saveComponent({
-        path: open.path,
-        body: { version: open.version, ...content },
-      });
+      const { data, error } = await this.#save(open, content);
       if (data !== undefined) {
         open.version = data.version;
         this.#queryClient.setQueryData<Component>(

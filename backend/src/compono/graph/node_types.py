@@ -4,12 +4,15 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Final
 
 from pydantic import JsonValue
 
-from compono.graph.model import ObjectField, Prop
+from compono.graph.model import Graph, ObjectField, Prop
 from compono.graph.sockets import SocketType
 from compono.graph.values import Element, Value, from_json
+
+COMPONENT_TYPE_PREFIX: Final = "component:"
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,8 @@ class EvaluateContext:
     props: Sequence[Prop]
     fields: Sequence[ObjectField] = ()
     input_sockets: tuple[Input, ...] = ()
+    # Values supplied by an instance of this component.
+    prop_values: Mapping[str, Value] | None = None
 
 
 @dataclass(frozen=True)
@@ -281,6 +286,7 @@ class NodeType:
     code: Callable[[CodeContext], Mapping[str, Code]] | None = None
     # Inputs that can accept an optional Choice with no selection yet.
     accepts_unselected_choices: tuple[str, ...] = ()
+    component_graph: Graph | None = None
 
 
 def text(value: Value) -> str:

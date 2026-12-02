@@ -58,6 +58,18 @@ def components_of(database: orm.Session, project: Project) -> list[ListedCompone
     return [ListedComponent(id, name, updated_at) for id, name, updated_at in rows]
 
 
+def component_graphs(
+    database: orm.Session, project: Project
+) -> list[tuple[UUID, str, dict[str, object]]]:
+    """The saved definitions available for reuse in this project."""
+    rows = database.execute(
+        select(Component.id, Component.name, Component.graph)
+        .where(Component.project_id == project.id)
+        .order_by(Component.name)
+    )
+    return [(component_id, name, graph) for component_id, name, graph in rows]
+
+
 def component(database: orm.Session, project: Project, component_id: UUID) -> Component:
     """The project's component with this id. Raises ComponentNotFound."""
     # Get component of a project by ID

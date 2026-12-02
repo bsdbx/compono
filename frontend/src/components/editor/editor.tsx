@@ -14,6 +14,10 @@ import { SignedIn } from "@/components/account";
 import { Canvas } from "@/components/editor/canvas/canvas";
 import { PropertiesPlaceholder } from "@/components/editor/canvas/panel";
 import { CodeView } from "@/components/editor/code-view";
+import {
+  type ComponentDrag,
+  ComponentLibraryContext,
+} from "@/components/editor/component-node";
 import { ComponentsPanel } from "@/components/editor/components-panel";
 import { Draft } from "@/components/editor/draft";
 import { Preview, PreviewPlaceholder } from "@/components/editor/preview";
@@ -142,6 +146,7 @@ function EditorContent() {
   // A node the Preview asks the canvas to show, each time anew
   const [show, setShow] = useState<{ node: string; at: number }>();
   const [view, setView] = useState<View>("graph");
+  const [dragging, setDragging] = useState<ComponentDrag>();
   const panels = usePanels();
   // The newest first, as a new one is the one to work on
   const components = list.data?.toReversed();
@@ -213,8 +218,17 @@ function EditorContent() {
   }
   const listed = components?.find((component) => component.id === openId);
   const empty = openId === undefined && components?.length === 0;
+  const library =
+    openId === undefined
+      ? null
+      : {
+          path: { ...path, component_id: openId },
+          components: list.data,
+          dragging,
+          setDragging,
+        };
 
-  return (
+  const editor = (
     <div className="flex h-dvh flex-col overflow-hidden">
       <TopBar
         team={team.data}
@@ -316,6 +330,9 @@ function EditorContent() {
       </div>
       <SaveIndicator draft={draft} />
     </div>
+  );
+  return (
+    <ComponentLibraryContext value={library}>{editor}</ComponentLibraryContext>
   );
 }
 

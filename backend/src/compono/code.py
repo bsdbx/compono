@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from compono.graph.evaluate import Evaluation, NodeResult, evaluate
+from compono.graph.library import COMPONENT_OUTPUT_ID
 from compono.graph.model import Graph, Node, Wire
 from compono.graph.node_types import (
     Choose,
@@ -283,12 +284,21 @@ class _Printer:
 
 class _Generator:
     def __init__(
-        self, graph: Graph, node_types: Mapping[str, NodeType], printer: _Printer
+        self,
+        graph: Graph,
+        node_types: Mapping[str, NodeType],
+        printer: _Printer,
+        *,
+        bindings: Mapping[str, Code] | None = None,
+        prop_values: Mapping[str, Value] | None = None,
     ) -> None:
         self.graph = graph
         self.node_types = node_types
         self.printer = printer
-        self.evaluation: Evaluation = evaluate(graph, node_types)
+        self.bindings = bindings
+        self.evaluation: Evaluation = evaluate(
+            graph, node_types, prop_values=prop_values
+        )
         # The first of two nodes with one id, as evaluating takes it
         self.nodes: dict[str, Node] = {}
         for node in graph.nodes:
@@ -314,9 +324,15 @@ class _Generator:
         """Whether the node's outputs depend on the props."""
         if node_id not in self._dynamic:
             node = self.nodes[node_id]
-            self._dynamic[node_id] = node.type == COMPONENT_INPUT.type or any(
-                self.dynamic(wire.from_.node) for wire in self.wires_into(node_id)
-            )
+            if node.type == COMPONENT_INPUT.type:
+                self._dynamic[node_id] = self.bindings is None or any(
+                    isinstance(value, Js) or markup(value)
+                    for value in self.bindings.values()
+                )
+            else:
+                self._dynamic[node_id] = any(
+                    self.dynamic(wire.from_.node) for wire in self.wires_into(node_id)
+                )
         return self._dynamic[node_id]
 
     def value(self, node: Node, socket: str, typed: Value) -> Code:
@@ -347,6 +363,8 @@ class _Generator:
     def output(self, node_id: str, socket: str) -> Code:
         node = self.nodes[node_id]
         if node.type == COMPONENT_INPUT.type:
+            if self.bindings is not None:
+                return self.bindings.get(socket)
             prop = self.props.get(socket)
             return None if prop is None else Js(prop.name)
 
@@ -360,13 +378,21 @@ class _Generator:
 
     def code(self, node: Node, result: NodeResult) -> Mapping[str, Code]:
         node_type = self.node_types[node.type]
-        if node_type.code is None:
-            raise CodeError([f"{node_type.name} can't take a prop in code yet"])
-
         inputs = {
             each.id: self.value(node, each.id, each.local_value(node.values))
             for each in result.sockets.inputs
         }
+        if node_type.component_graph is not None:
+            child = _Generator(
+                node_type.component_graph,
+                self.node_types,
+                self.printer,
+                bindings=inputs,
+                prop_values=result.inputs,
+            )
+            return {COMPONENT_OUTPUT_ID: child.rendered()}
+        if node_type.code is None:
+            raise CodeError([f"{node_type.name} can't take a prop in code yet"])
 
         def group_value(group: Group, row: str) -> Code:
             socket = f"{group.id}/{row}"
@@ -420,6 +446,30 @@ class _Generator:
         except NodeError as error:
             raise CodeError([f"{node_type.name}: {error}"]) from error
 
+    def rendered(self) -> Code:
+        path = render_path(
+            self.graph, self.evaluation.wires, self.evaluation.inactive_wires
+        )
+        errors = [f"Wire: {reason}" for reason in path.refused.values()]
+        if self.bindings is None:
+            errors.extend(
+                f"{prop.name} can't name a prop"
+                for prop in self.graph.props
+                if not re.fullmatch(r"[A-Za-z_$][\w$]*", prop.name)
+                or prop.name in RESERVED
+            )
+        for node_id, node in self.nodes.items():
+            if node_id in path.nodes:
+                error = self.evaluation.nodes[node_id].error
+                if error is not None:
+                    node_type = self.node_types.get(node.type)
+                    errors.append(
+                        f"{node_type.name if node_type else 'A node'}: {error}"
+                    )
+        if errors:
+            raise CodeError(errors)
+        return None if path.output is None else self.value(path.output, "render", None)
+
 
 def generate(graph: Graph, node_types: Mapping[str, NodeType], name: str) -> Generated:
     """The component as JSX. Raises CodeError for render errors or invalid prop names."""
@@ -427,27 +477,7 @@ def generate(graph: Graph, node_types: Mapping[str, NodeType], name: str) -> Gen
     printer = _Printer({component, *(prop.name for prop in graph.props)})
     generator = _Generator(graph, node_types, printer)
 
-    path = render_path(
-        graph, generator.evaluation.wires, generator.evaluation.inactive_wires
-    )
-    errors = [f"Wire: {reason}" for reason in path.refused.values()]
-    errors.extend(
-        f"{prop.name} can't name a prop"
-        for prop in graph.props
-        if not re.fullmatch(r"[A-Za-z_$][\w$]*", prop.name) or prop.name in RESERVED
-    )
-    for node_id in generator.nodes:
-        if node_id in path.nodes:
-            error = generator.evaluation.nodes[node_id].error
-            if error is not None:
-                node_type = node_types.get(generator.nodes[node_id].type)
-                errors.append(f"{node_type.name if node_type else 'A node'}: {error}")
-    if errors:
-        raise CodeError(errors)
-
-    render = (
-        None if path.output is None else generator.value(path.output, "render", None)
-    )
+    render = generator.rendered()
     if isinstance(render, Jsx | Element):
         body = ["  return (", *printer.lines(render, "    "), "  );"]
     elif isinstance(render, Choose):

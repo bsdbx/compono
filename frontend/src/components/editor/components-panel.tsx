@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, use, useRef, useState } from "react";
 import {
   componentQueryKey,
   deleteComponentMutation,
@@ -20,6 +20,7 @@ import {
 } from "@/api/queries";
 import type { ListedComponent, Project, Team } from "@/api/types";
 import { PointerMenu } from "@/components/editor/canvas/pointer-menu";
+import { ComponentLibraryContext } from "@/components/editor/component-node";
 import { NameInput } from "@/components/editor/name-input";
 import { Highlight } from "@/components/highlight";
 import { Button } from "@/components/ui/button";
@@ -84,6 +85,7 @@ function Row({
   component,
   href,
   open,
+  canDrag,
   query,
   renaming,
   rename,
@@ -94,6 +96,7 @@ function Row({
   component: ListedComponent;
   href: string;
   open: boolean;
+  canDrag: boolean;
   query: string;
   renaming: boolean;
   rename: ReactNode;
@@ -101,6 +104,8 @@ function Row({
   onDuplicate: () => void;
   onDelete: () => void;
 }) {
+  const library = use(ComponentLibraryContext);
+  const suppressClick = useRef(false);
   const [context, setContext] = useState<{ x: number; y: number }>();
   const actions = (
     <>
@@ -153,7 +158,30 @@ function Row({
       <Link
         href={href}
         aria-current={open ? "page" : undefined}
-        className="flex h-7.5 items-center gap-2 rounded-md pr-8 pl-2 text-sm"
+        draggable={false}
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          suppressClick.current = false;
+          if (!canDrag || !library || event.pointerType === "touch") return;
+          library.setDragging({
+            component: component.id,
+            pointer: event.pointerId,
+            start: { x: event.clientX, y: event.clientY },
+            source: event.currentTarget,
+            onDrag: () => {
+              suppressClick.current = true;
+            },
+          });
+        }}
+        onClick={(event) => {
+          if (event.detail === 0 || !suppressClick.current) return;
+          event.preventDefault();
+          suppressClick.current = false;
+        }}
+        className={cn(
+          "flex h-7.5 items-center gap-2 rounded-md pr-8 pl-2 text-sm",
+          canDrag && "select-none",
+        )}
       >
         {icon}
         <span className="truncate">
@@ -409,6 +437,7 @@ export function ComponentsPanel({
             component={listed}
             href={`${base}/${listed.id}`}
             open={listed.id === openId}
+            canDrag={openId !== undefined && listed.id !== openId}
             query={query}
             renaming={renaming === listed.id}
             rename={

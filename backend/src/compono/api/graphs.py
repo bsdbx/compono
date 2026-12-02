@@ -8,11 +8,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, JsonValue, StringConstraints
 
-from compono.api.dependencies import SignedIn
+from compono import components
+from compono.api.components import COMPONENTS, InComponent
+from compono.api.dependencies import Database, SignedIn
+from compono.api.projects import InProject
 from compono.api.teams import NOT_SIGNED_IN, answers
 from compono.api.text import NO_NUL
 from compono.code import CodeError, component_name, generate
 from compono.graph.evaluate import evaluate
+from compono.graph.library import component_type, with_components
 from compono.graph.model import Graph
 from compono.graph.node_types import NodeError, NodeType, Sockets, SocketsContext
 from compono.graph.sockets import SocketType
@@ -29,6 +33,19 @@ def node_types() -> Mapping[str, NodeType]:
 
 
 type NodeTypes = Annotated[Mapping[str, NodeType], Depends(node_types)]
+
+COMPONENT = f"{COMPONENTS}/{{component_id}}"
+
+
+def project_node_types(
+    access: InProject, current: InComponent, database: Database, types: NodeTypes
+) -> Mapping[str, NodeType]:
+    return with_components(
+        types, components.component_graphs(database, access.project), current.id
+    )
+
+
+type ProjectNodeTypes = Annotated[Mapping[str, NodeType], Depends(project_node_types)]
 
 
 class InputSocket(BaseModel):
@@ -148,6 +165,20 @@ def list_node_types(_: SignedIn, types: NodeTypes) -> list[NodeTypeInfo]:
     return listed
 
 
+@router.get(f"{COMPONENT}/node-types")
+def list_component_node_types(
+    account: SignedIn, current: InComponent, types: ProjectNodeTypes
+) -> list[NodeTypeInfo]:
+    return list_node_types(
+        account,
+        {
+            kind: node_type
+            for kind, node_type in types.items()
+            if kind != component_type(current.id)
+        },
+    )
+
+
 class EvaluatedNode(BaseModel):
     """What became of a node."""
 
@@ -205,6 +236,13 @@ def evaluate_graph(graph: Graph, _: SignedIn, types: NodeTypes) -> Evaluated:
     )
 
 
+@router.post(f"{COMPONENT}/evaluate")
+def evaluate_component_graph(
+    graph: Graph, account: SignedIn, types: ProjectNodeTypes
+) -> Evaluated:
+    return evaluate_graph(graph, account, types)
+
+
 class CodeRequest(BaseModel):
     """A component's name, which names the file, and its graph."""
 
@@ -232,3 +270,10 @@ def generate_code(body: CodeRequest, _: SignedIn, types: NodeTypes) -> Generated
         )
 
     return GeneratedCode(filename=generated.filename, code=generated.code, errors=[])
+
+
+@router.post(f"{COMPONENT}/code")
+def generate_component_code(
+    body: CodeRequest, account: SignedIn, types: ProjectNodeTypes
+) -> GeneratedCode:
+    return generate_code(body, account, types)
