@@ -18,6 +18,7 @@ export function TextField({
   showLabel = true,
   className,
   onBlur,
+  multiline = false,
 }: {
   label: string;
   value: string;
@@ -26,9 +27,26 @@ export function TextField({
   showLabel?: boolean;
   className?: string;
   onBlur?: () => void;
+  multiline?: boolean;
 }) {
+  const id = useId();
+  const field = {
+    id,
+    "aria-label": label,
+    value,
+    placeholder,
+    spellCheck: false,
+    onBlur,
+    className: cn(
+      "min-w-0 flex-1 bg-transparent text-foreground outline-none",
+      showLabel && !multiline && "text-right",
+    ),
+  };
   return (
-    <label className={cn(FIELD, className)}>
+    <label
+      htmlFor={id}
+      className={cn(FIELD, className, multiline && "h-auto items-start py-1")}
+    >
       {showLabel ? (
         <span
           className="max-w-1/2 shrink-0 truncate text-subtle-foreground"
@@ -37,18 +55,16 @@ export function TextField({
           {label}
         </span>
       ) : null}
-      <input
-        aria-label={label}
-        value={value}
-        placeholder={placeholder}
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        onBlur={onBlur}
-        className={cn(
-          "min-w-0 flex-1 bg-transparent text-foreground outline-none",
-          showLabel ? "text-right" : "",
-        )}
-      />
+      {multiline ? (
+        <textarea
+          {...field}
+          rows={2}
+          className={cn(field.className, "nowheel block w-0 resize-y")}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <input {...field} onChange={(event) => onChange(event.target.value)} />
+      )}
     </label>
   );
 }

@@ -641,6 +641,7 @@ def _values(
                 runtime=runtime,
                 node_id=node.node.id,
                 wired_inputs=frozenset(wires),
+                style=node.node.style,
             )
         )
     except NodeError as error:

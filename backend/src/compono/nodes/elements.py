@@ -44,8 +44,10 @@ from compono.nodes._markup import (
     jsx_children,
     optional_text,
     selected_tag,
+    style_code,
     tagged_code,
     text_code,
+    visual_style,
 )
 
 TAGS: Final = (
@@ -271,11 +273,12 @@ def _element(context: EvaluateContext) -> Mapping[str, Value]:
         for event, (_, socket, _) in EVENTS.items()
         if isinstance(handler := context.inputs.get(socket.id), Update | Emit)
     )
+    class_name = text(context.inputs["class"])
 
     return {
         "element": Element(
             tag=tag,
-            class_name=text(context.inputs["class"]),
+            class_name=class_name,
             attributes=tuple(attributes),
             children=tuple(children),
             key=text(context.properties["key"]),
@@ -283,6 +286,8 @@ def _element(context: EvaluateContext) -> Mapping[str, Value]:
             if actions or tag == "details"
             else "",
             actions=actions,
+            style=visual_style(context.style, class_name),
+            source=(context.node_id, context.runtime.component),
         )
     }
 
@@ -374,6 +379,7 @@ def _element_code(context: CodeContext) -> Mapping[str, Code]:
             attributes=(
                 ("key", optional_text(context.properties["key"])),
                 ("class", optional_text(class_name)),
+                ("style", style_code(context.style, class_name)),
                 *attributes,
             ),
             children=tuple(children),

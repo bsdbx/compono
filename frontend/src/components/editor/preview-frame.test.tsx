@@ -30,7 +30,7 @@ function message(
 }
 function content(frame: HTMLIFrameElement) {
   const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
-  fireEvent.load(frame);
+  message(frame, "ready");
   const payload = post.mock.calls.find(
     ([data]) => data.type === "compono:preview-html",
   )?.[0];
@@ -42,6 +42,31 @@ function content(frame: HTMLIFrameElement) {
   });
   return post;
 }
+
+test("the element picker accepts a source only from the active preview revision", () => {
+  dimensions();
+  const picked = vi.fn();
+  render(
+    <PreviewFrame
+      html="<p>Plan</p>"
+      width={1280}
+      inspecting
+      onInspect={picked}
+    />,
+  );
+  const frame = screen.getByTitle("Preview") as HTMLIFrameElement;
+  const post = content(frame);
+  const revision = post.mock.calls.find(
+    ([data]) => data.type === "compono:preview-html",
+  )?.[0].revision;
+  const source = JSON.stringify(["title", "component"]);
+  message(frame, "inspect", { revision, source }, window);
+  message(frame, "inspect", { revision: revision - 1, source });
+  message(frame, "inspect", { revision, source: "[0]" });
+  expect(picked).not.toHaveBeenCalled();
+  message(frame, "inspect", { revision, source });
+  expect(picked).toHaveBeenCalledExactlyOnceWith(["title", "component"]);
+});
 
 test("resizing either panel dimension leaves the selected document dimensions fixed", () => {
   let width = 300,

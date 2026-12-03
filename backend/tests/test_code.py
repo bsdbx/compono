@@ -72,6 +72,28 @@ def test_a_new_component_renders_nothing() -> None:
     assert generated.code == "export default function NavBar() {\n  return null;\n}\n"
 
 
+def test_export_carries_visual_style_through_static_and_wired_class_names() -> None:
+    nodes = [
+        node("in", "component-input"),
+        node("card", "element", style={"padding": 16, "backgroundColor": "#132450"}),
+        node("out", "component-output"),
+    ]
+    render = wire("render", "card.element", "out.render")
+    assert 'style={{"padding": "16px", "backgroundColor": "#132450"}}' in code(
+        nodes, [render]
+    )
+    written = code(
+        nodes,
+        [render, wire("class", "in.class", "card.class")],
+        [prop("class", "classes", TEXT)],
+    )
+    assert (
+        '.trim() ? undefined : {"padding": "16px", "backgroundColor": "#132450"}'
+        in written
+    )
+    assert "data-compono-source" not in written
+
+
 @pytest.mark.parametrize(
     ("kind", "socket_type", "default", "destination", "expected"),
     [

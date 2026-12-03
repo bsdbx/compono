@@ -55,9 +55,10 @@ type Action = Update | Emit
 class Runtime:
     values: Mapping[str, StateValue] = field(default_factory=dict)
     path: tuple[str, ...] = ()
+    component: str | None = None
 
     def at(self, *path: str) -> Runtime:
-        return Runtime(self.values, (*self.path, *path))
+        return Runtime(self.values, (*self.path, *path), self.component)
 
     def key(self, node: str) -> str:
         path: tuple[str, ...] = (*self.path, node)

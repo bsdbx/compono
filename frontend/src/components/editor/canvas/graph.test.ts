@@ -110,6 +110,28 @@ function graph(): Graph {
   };
 }
 
+test("new markup nodes keep Class name unexposed and can expose it again", () => {
+  for (const type of [
+    "element",
+    "svg-element",
+    "input",
+    "textarea",
+    "select",
+    "checkbox",
+  ]) {
+    const node = newNode(type, { x: 0, y: 0 }, type);
+    expect(node.unexposed).toContain("class");
+    const current = { ...graph(), nodes: [node], wires: [] };
+    expect(readGraph(current).nodes[0]?.unexposed).toEqual(["class"]);
+    const exposed = expose(current, type, "class", "input");
+    expect(readGraph(exposed).nodes[0]?.unexposed).toBeUndefined();
+  }
+  expect(
+    readGraph({ nodes: [{ id: "legacy", type: "element" }] }).nodes[0]
+      ?.unexposed,
+  ).toBeUndefined();
+});
+
 test("a stored graph reads with every field there, and {} is a graph of nothing", () => {
   expect(readGraph({})).toEqual({ format: 1, props: [], nodes: [], wires: [] });
   expect(
@@ -316,6 +338,7 @@ test("a duplicate preserves its position, values and socket rows independently",
     values: { class: "card" },
     properties: {},
     exposed: [],
+    unexposed: ["class"],
     groups: { children: ["r1"] },
   });
   expect(next.wires).toEqual(start.wires);

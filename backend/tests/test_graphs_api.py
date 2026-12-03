@@ -427,6 +427,7 @@ def test_evaluating_says_what_the_component_renders(
         "className": "",
         "attributes": {},
         "children": ["Pro"],
+        "source": ["title", None],
     }
 
 

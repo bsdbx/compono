@@ -6,6 +6,7 @@ from typing import Final, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from compono.graph.sockets import SocketType
+from compono.graph.styles import ElementStyle
 
 _NUMBER_PRESETS: Final = {"Pi": math.pi, "E": math.e}
 
@@ -162,6 +163,7 @@ class Node(BaseModel):
     values: dict[str, JsonValue] = {}
     # Set in the properties panel, by property
     properties: dict[str, JsonValue] = {}
+    style: ElementStyle | None = None
     # The properties that show as inputs, and take wires
     exposed: list[str] = []
     # The rows of each socket group, in order

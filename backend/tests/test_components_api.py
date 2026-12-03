@@ -430,6 +430,7 @@ def test_a_saved_element_with_a_language_wire_still_renders_and_exports(
         "className": "",
         "attributes": {"title": "Details"},
         "children": ["Pro"],
+        "source": [element["id"], None],
     }
     payload: dict[str, object] = {"name": "Plan", "graph": legacy}
     code = GeneratedCode.model_validate_json(

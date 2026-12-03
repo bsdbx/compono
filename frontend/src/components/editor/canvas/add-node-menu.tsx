@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { NodeTypeInfo } from "@/api/types";
 import { cn } from "@/lib/utils";
+import { isDefaultHiddenInput } from "../element-style";
 import { accepts, socketColor } from "./accepts";
 import { addRow, OBJECT_FIELD_SOCKET, type SocketType } from "./graph";
 
@@ -28,8 +29,9 @@ function inputFor(
       label: "Field",
     };
   }
-  const input = nodeType.sockets.inputs.find((each) =>
-    accepts(each.type, from),
+  const input = nodeType.sockets.inputs.find(
+    (each) =>
+      !isDefaultHiddenInput(nodeType.type, each.id) && accepts(each.type, from),
   );
   const group = nodeType.sockets.groups.find((each) =>
     accepts(each.type, from),

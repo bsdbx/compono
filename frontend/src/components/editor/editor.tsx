@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CircleAlert, MousePointer2, Plus } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import {
   componentOptions,
   componentQueryKey,
@@ -20,6 +20,10 @@ import {
 } from "@/components/editor/component-node";
 import { ComponentsPanel } from "@/components/editor/components-panel";
 import { Draft } from "@/components/editor/draft";
+import type {
+  PreviewSource,
+  PropertiesTab,
+} from "@/components/editor/element-style";
 import { Preview, PreviewPlaceholder } from "@/components/editor/preview";
 import { ResizeHandle } from "@/components/editor/resize-handle";
 import { SaveIndicator } from "@/components/editor/save-indicator";
@@ -38,18 +42,35 @@ function Inspector({
   draft,
   panel,
   onShowNode,
+  onInspectNode,
   width,
   preview,
   componentId,
+  tab,
+  onTabChange,
 }: {
   open: boolean;
   draft: Draft;
   panel: (element: HTMLElement | null) => void;
   onShowNode: (node: string) => void;
+  onInspectNode: (source: PreviewSource) => void;
   width: number;
   preview: ReturnType<typeof usePanels>["preview"];
   componentId: string | undefined;
+  tab: PropertiesTab;
+  onTabChange: (tab: PropertiesTab) => void;
 }) {
+  const [picking, setPicking] = useState<string>();
+  const [pickable, setPickable] = useState(false);
+  const cancelPicking = useCallback(() => setPicking(undefined), []);
+  useEffect(() => {
+    setPicking((before) => (before === componentId ? before : undefined));
+  }, [componentId]);
+  const inspecting =
+    tab === "style" &&
+    pickable &&
+    picking !== undefined &&
+    picking === componentId;
   return (
     <aside
       aria-label="Inspector"
@@ -62,6 +83,13 @@ function Inspector({
             draft={draft}
             componentId={componentId}
             onShowNode={onShowNode}
+            inspecting={inspecting}
+            onCancelInspect={cancelPicking}
+            onInspectReady={setPickable}
+            onInspectNode={(source) => {
+              cancelPicking();
+              onInspectNode(source);
+            }}
           />
         ) : (
           <PreviewPlaceholder />
@@ -76,11 +104,68 @@ function Inspector({
         onChange={preview.onChange}
       />
       <section
-        ref={panel}
         aria-label="Properties panel"
         className="flex min-h-0 flex-1 flex-col border-border border-t"
       >
-        {open ? null : <PropertiesPlaceholder />}
+        <header className="flex h-10.5 shrink-0 items-center justify-between gap-2 border-border border-b px-4">
+          <h2 className="font-semibold text-base">Properties</h2>
+          {open && (
+            <fieldset className="flex items-center gap-1">
+              <legend className="sr-only">Property sections</legend>
+              {(["node", "style"] as const).map((section) => (
+                <button
+                  key={section}
+                  type="button"
+                  aria-pressed={tab === section}
+                  onClick={() => {
+                    if (section === "node") cancelPicking();
+                    onTabChange(section);
+                  }}
+                  className={cn(
+                    "h-6 rounded-md px-2 text-sm transition-colors",
+                    tab === section
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {section === "node" ? "Node" : "Style"}
+                </button>
+              ))}
+              {tab === "style" && (
+                <button
+                  type="button"
+                  aria-label="Pick an element"
+                  aria-pressed={inspecting}
+                  title={
+                    inspecting
+                      ? "Cancel picking"
+                      : "Pick an element from Preview"
+                  }
+                  disabled={!pickable}
+                  onClick={() =>
+                    setPicking(inspecting ? undefined : componentId)
+                  }
+                  className={cn(
+                    "ml-1 grid size-6 shrink-0 place-items-center rounded-md transition-colors disabled:opacity-40",
+                    inspecting
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <MousePointer2 aria-hidden className="size-3.5" />
+                </button>
+              )}
+            </fieldset>
+          )}
+        </header>
+        {inspecting && (
+          <p className="shrink-0 px-4 pt-2 text-muted-foreground text-xs">
+            Click an element in Preview
+          </p>
+        )}
+        <div ref={panel} className="flex min-h-0 flex-1 flex-col">
+          {open ? null : <PropertiesPlaceholder />}
+        </div>
       </section>
     </aside>
   );
@@ -144,8 +229,13 @@ function EditorContent() {
   // Where the canvas puts the properties panel
   const [panel, setPanel] = useState<HTMLElement | null>(null);
   // A node the Preview asks the canvas to show, each time anew
-  const [show, setShow] = useState<{ node: string; at: number }>();
+  const [show, setShow] = useState<{
+    node: string;
+    at: number;
+    component: string | undefined;
+  }>();
   const [view, setView] = useState<View>("graph");
+  const [propertiesTab, setPropertiesTab] = useState<PropertiesTab>("node");
   const [dragging, setDragging] = useState<ComponentDrag>();
   const panels = usePanels();
   // The newest first, as a new one is the one to work on
@@ -294,7 +384,8 @@ function EditorContent() {
                   key={openId}
                   draft={draft}
                   panel={panel}
-                  show={show}
+                  propertiesTab={propertiesTab}
+                  show={show?.component === openId ? show : undefined}
                   hidden={view === "code"}
                 />
               </div>
@@ -322,9 +413,22 @@ function EditorContent() {
           width={panels.inspector.width}
           preview={panels.preview}
           componentId={openId}
+          tab={propertiesTab}
+          onTabChange={setPropertiesTab}
           onShowNode={(node) => {
             setView("graph");
-            setShow({ node, at: Date.now() });
+            setShow({ node, at: Date.now(), component: openId });
+          }}
+          onInspectNode={([node, owner]) => {
+            const component = owner ?? openId;
+            setView("graph");
+            setShow({ node, at: Date.now(), component });
+            if (
+              owner !== null &&
+              owner !== openId &&
+              components?.some((entry) => entry.id === owner)
+            )
+              router.push(`${base}/${owner}`);
           }}
         />
       </div>

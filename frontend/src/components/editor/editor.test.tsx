@@ -130,6 +130,50 @@ test("the open component shows where it is and saved feedback without a status b
   );
 });
 
+test("picking an element starts only from the Style tab and stops when it closes", async () => {
+  navigation.params.component = "c1";
+  answer([listed("c1", "NavBar")], {
+    [`GET ${PROJECT}/components/c1`]: () =>
+      Response.json(component("c1", "NavBar")),
+    "GET /api/node-types": () => Response.json([]),
+    "POST /api/evaluate": () =>
+      Response.json({
+        nodes: {},
+        wires: {},
+        rendered: {
+          tag: "button",
+          children: ["Preview button"],
+          source: ["n0", null],
+        },
+        milliseconds: 0.1,
+      }),
+  });
+  renderWithClient(<Editor />);
+
+  const frame = await screen.findByTitle<HTMLIFrameElement>("Preview");
+  const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
+  const panel = screen.getByRole("region", { name: "Properties panel" });
+  expect(
+    within(panel).getByRole("heading", { name: "Properties" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Pick an element" })).toBeNull();
+  fireEvent.click(within(panel).getByRole("button", { name: "Style" }));
+  const picker = within(panel).getByRole("button", { name: "Pick an element" });
+  expect(picker).toBeEnabled();
+  fireEvent.click(picker);
+  expect(picker).toHaveAttribute("aria-pressed", "true");
+  expect(post).toHaveBeenLastCalledWith(
+    { type: "compono:preview-inspect-mode", active: true },
+    "*",
+  );
+  fireEvent.click(within(panel).getByRole("button", { name: "Node" }));
+  expect(picker).not.toBeInTheDocument();
+  expect(post).toHaveBeenLastCalledWith(
+    { type: "compono:preview-inspect-mode", active: false },
+    "*",
+  );
+});
+
 test("a project without components offers to create the first, and opens it to name", async () => {
   const fetch = answer([], {
     [`POST ${PROJECT}/components`]: () =>

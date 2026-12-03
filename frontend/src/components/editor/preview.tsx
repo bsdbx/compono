@@ -19,6 +19,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  type PreviewSource,
+  previewStyle,
+  readPreviewSource,
+} from "./element-style";
 import { PreviewFrame, type PreviewZoom } from "./preview-frame";
 import {
   applyPreviewAction,
@@ -81,6 +86,8 @@ export function toHtml(value: unknown, bindings?: Bindings): string {
     tag: unknown;
     className?: unknown;
     attributes?: Record<string, unknown>;
+    style?: unknown;
+    source?: unknown;
     children?: unknown[];
     interaction?: unknown;
     controlled?: boolean;
@@ -104,6 +111,7 @@ export function toHtml(value: unknown, bindings?: Bindings): string {
       ([name, attribute]) =>
         /^[a-z][a-z0-9-]*$/i.test(name) &&
         !/^on/i.test(name) &&
+        name.toLowerCase() !== "style" &&
         !name.toLowerCase().startsWith("data-compono-") &&
         attribute !== false &&
         attribute !== null &&
@@ -115,6 +123,12 @@ export function toHtml(value: unknown, bindings?: Bindings): string {
         : ` ${name}="${escapeHtml(String(attribute))}"`,
     )
     .join("");
+  const css = previewStyle(element.style);
+  const style = css ? ` style="${escapeHtml(css)}"` : "";
+  const source = bindings ? readPreviewSource(element.source) : undefined;
+  const owner = source
+    ? ` data-compono-source="${escapeHtml(JSON.stringify(source))}"`
+    : "";
   let interactive = "";
   if (typeof element.interaction === "string" && bindings) {
     interactive = ` data-compono-interaction="${escapeHtml(element.interaction)}"`;
@@ -135,9 +149,8 @@ export function toHtml(value: unknown, bindings?: Bindings): string {
     (tag === "textarea" || tag === "pre") && /^[\r\n]/.test(inner)
       ? `\n${inner}`
       : inner;
-  return VOID.has(tag)
-    ? `<${tag}${className}${attributes}${interactive}>`
-    : `<${tag}${className}${attributes}${interactive}>${content}</${tag}>`;
+  const opening = `<${tag}${className}${attributes}${style}${owner}${interactive}>`;
+  return VOID.has(tag) ? opening : `${opening}${content}</${tag}>`;
 }
 
 function Box({ children }: { children: React.ReactNode }) {
@@ -217,10 +230,18 @@ export function PreviewPlaceholder() {
 export function Preview({
   draft,
   onShowNode,
+  onInspectNode,
+  onCancelInspect,
+  onInspectReady,
+  inspecting = false,
   componentId,
 }: {
   draft: Draft;
   onShowNode: (node: string) => void;
+  onInspectNode?: (source: PreviewSource) => void;
+  onCancelInspect?: () => void;
+  onInspectReady?: (ready: boolean) => void;
+  inspecting?: boolean;
   componentId?: string | undefined;
 }) {
   const { content } = useSyncExternalStore(
@@ -273,6 +294,12 @@ export function Preview({
       } else if (!controls) event.preventDefault();
     }
     function key(event: KeyboardEvent) {
+      if (event.key === "Escape" && inspecting) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onCancelInspect?.();
+        return;
+      }
       if (
         event.defaultPrevented ||
         event.key.toLowerCase() !== "f" ||
@@ -309,7 +336,7 @@ export function Preview({
       window.removeEventListener("wheel", wheel, true);
       window.removeEventListener("keydown", key, true);
     };
-  }, [setZoom]);
+  }, [inspecting, onCancelInspect, setZoom]);
   const remembered = useMemo(() => {
     try {
       return componentId
@@ -349,6 +376,12 @@ export function Preview({
       bindings,
     };
   }, [evaluated, hasWireError]);
+  const inspectReady =
+    current !== undefined && html.includes(' data-compono-source="');
+  useEffect(
+    () => onInspectReady?.(inspectReady),
+    [inspectReady, onInspectReady],
+  );
   function handleAction(id: string, event: PreviewEvent, value: StateValue) {
     const action = bindings.get(id)?.[event];
     if (!action) return;
@@ -410,6 +443,9 @@ export function Preview({
             onZoomChange={setZoom}
             onScaleChange={reportScale}
             onAction={handleAction}
+            inspecting={inspecting}
+            {...(onInspectNode && { onInspect: onInspectNode })}
+            {...(onCancelInspect && { onCancelInspect })}
           />
         ) : hasWireError || errorNode !== undefined ? (
           <>
