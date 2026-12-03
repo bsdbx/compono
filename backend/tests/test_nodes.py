@@ -71,6 +71,35 @@ def output(evaluation: Evaluation, node_id: str, socket: str = "value") -> Value
     return evaluation.nodes[node_id].outputs.get(socket)
 
 
+@pytest.mark.parametrize("class_name", ["", " \n ", "rounded-lg"])
+def test_element_visual_style_respects_class_name(class_name: str) -> None:
+    rendered = output(
+        run(
+            [
+                node(
+                    "card",
+                    "element",
+                    values={"class": class_name},
+                    style={"padding": 16, "borderWidth": 0, "color": "#009988"},
+                )
+            ]
+        ),
+        "card",
+        "element",
+    )
+    assert isinstance(rendered, Element)
+    assert dict(rendered.style) == (
+        {}
+        if class_name.strip()
+        else {
+            "padding": "16px",
+            "borderWidth": "0px",
+            "color": "#009988",
+            "borderStyle": "solid",
+        }
+    )
+
+
 def test_every_module_of_node_types_is_listed() -> None:
     modules = {
         module.name

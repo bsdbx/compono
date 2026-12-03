@@ -13,11 +13,13 @@ from compono.graph.node_types import (
     boolean,
     expression,
     known,
+    literal,
     markup,
     text,
 )
 from compono.graph.sockets import ChoiceType, accepts
-from compono.graph.values import AttributeValue, Element, Value
+from compono.graph.styles import ElementStyle
+from compono.graph.values import JS_WHITESPACE, AttributeValue, Element, Value
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,27 @@ def optional_text(value: Code) -> Code:
     if isinstance(value, Js):
         return Js(f"{text_code(value)} || undefined")
     return text(known(value)) or None
+
+
+def visual_style(
+    style: ElementStyle | None, class_name: str
+) -> tuple[tuple[str, str], ...]:
+    return style.declarations() if style and not class_name.strip(JS_WHITESPACE) else ()
+
+
+def style_code(style: ElementStyle | None, class_name: Code) -> Code:
+    if not isinstance(class_name, Js):
+        return {
+            name: value for name, value in visual_style(style, text(known(class_name)))
+        } or None
+    declarations: dict[str, Value] = {
+        name: value for name, value in visual_style(style, "")
+    }
+    if not declarations:
+        return None
+    return Js(
+        f"(({expression(class_name)}) ?? '').trim() ? undefined : {literal(declarations)}"
+    )
 
 
 def aria_flag(value: Value) -> str | None:

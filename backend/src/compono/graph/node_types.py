@@ -11,6 +11,7 @@ from pydantic import JsonValue
 from compono.graph.interaction import Runtime
 from compono.graph.model import Graph, ObjectField, Prop
 from compono.graph.sockets import SocketType, StateKind
+from compono.graph.styles import ElementStyle
 from compono.graph.values import Element, Value, from_json
 
 COMPONENT_TYPE_PREFIX: Final = "component:"
@@ -127,6 +128,7 @@ class EvaluateContext:
     runtime: Runtime = field(default_factory=Runtime)
     node_id: str = ""
     wired_inputs: frozenset[str] = frozenset()
+    style: ElementStyle | None = None
 
 
 @dataclass
@@ -204,6 +206,7 @@ class CodeContext:
     ) = None
     state_code: Callable[[StateKind, Code], tuple[Js, Js]] | None = None
     wired_inputs: frozenset[str] = frozenset()
+    style: ElementStyle | None = None
 
 
 def object_key(name: str) -> str:

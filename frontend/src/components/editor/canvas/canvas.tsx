@@ -39,6 +39,7 @@ import {
   isComponentNode,
 } from "@/components/editor/component-node";
 import type { Content, Draft } from "@/components/editor/draft";
+import type { PropertiesTab } from "@/components/editor/element-style";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -220,11 +221,14 @@ function toFlow(
   };
 }
 
+type NodeRequest = { node: string; at: number };
+
 function Flow({
   draft,
   content,
   nodeTypes,
   panel,
+  propertiesTab,
   show,
   hidden,
 }: {
@@ -232,7 +236,8 @@ function Flow({
   content: Content;
   nodeTypes: ReadonlyMap<string, NodeTypeInfo>;
   panel: HTMLElement | null;
-  show: { node: string; at: number } | undefined;
+  propertiesTab: PropertiesTab;
+  show: NodeRequest | undefined;
   hidden: boolean;
 }) {
   const flow = useReactFlow<CanvasNode>();
@@ -346,22 +351,28 @@ function Flow({
     });
   }, [graph.nodes, placement?.centered]);
 
-  // The Preview's Show node selects a node and brings it into view
+  // The preview can request a node before its component has finished loading.
+  const lastShown = useRef<NodeRequest>(undefined);
   useEffect(() => {
-    if (show === undefined) {
+    if (
+      show === undefined ||
+      show === lastShown.current ||
+      !graph.nodes.some((node) => node.id === show.node)
+    ) {
       return;
     }
-
+    lastShown.current = show;
     setNodes((current) =>
       current.map((node) => ({ ...node, selected: node.id === show.node })),
     );
+    setSelectedWires(new Set());
     void flow.fitView({
       nodes: [{ id: show.node }],
       maxZoom: 1,
       padding: 0.5,
       duration: 200,
     });
-  }, [show, flow]);
+  }, [show, flow, graph.nodes]);
 
   /** The graph as it is now, even before React has drawn the last change. */
   const latest = useCallback((): Graph => {
@@ -1472,7 +1483,10 @@ function Flow({
     <CanvasContext value={canvas}>
       {/* The properties panel is in the right column, beside the canvas */}
       {panel
-        ? createPortal(<PropertiesPanel selected={selected} />, panel)
+        ? createPortal(
+            <PropertiesPanel selected={selected} tab={propertiesTab} />,
+            panel,
+          )
         : null}
       <div
         ref={wrapper}
@@ -1739,14 +1753,16 @@ function Flow({
 export function Canvas({
   draft,
   panel = null,
+  propertiesTab = "node",
   show,
   hidden = false,
 }: {
   draft: Draft;
   /** Where the properties panel goes */
   panel?: HTMLElement | null;
+  propertiesTab?: PropertiesTab;
   /** A node to select and bring into view */
-  show?: { node: string; at: number } | undefined;
+  show?: NodeRequest | undefined;
   /** Out of sight while the code shows, keeping its history and selection */
   hidden?: boolean;
 }) {
@@ -1757,7 +1773,9 @@ export function Canvas({
   );
   const nodeTypes = useNodeTypes();
   if (content === undefined || nodeTypes === undefined) {
-    return panel ? createPortal(<PropertiesPlaceholder />, panel) : null;
+    return panel
+      ? createPortal(<PropertiesPlaceholder tab={propertiesTab} />, panel)
+      : null;
   }
   return (
     <ReactFlowProvider>
@@ -1766,6 +1784,7 @@ export function Canvas({
         content={content}
         nodeTypes={nodeTypes}
         panel={panel}
+        propertiesTab={propertiesTab}
         show={show}
         hidden={hidden}
       />

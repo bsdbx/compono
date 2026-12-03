@@ -1,4 +1,11 @@
 import type { ObjectField, Prop, SocketTypeOutput, Wire } from "@/api/types";
+import {
+  type ElementStyle,
+  isDefaultHiddenInput,
+  readElementStyle,
+  type StyleKey,
+  styleable,
+} from "../element-style";
 import { NODE_DEFAULT_WIDTH, nodeName, nodeWidth } from "./node-size";
 
 export type SocketType = SocketTypeOutput;
@@ -23,6 +30,7 @@ export type GraphNode = {
   position: XY;
   values: Record<string, unknown>;
   properties: Record<string, unknown>;
+  style?: ElementStyle;
   exposed: string[];
   /** Inputs, socket groups and inline values moved off the node into Properties. */
   unexposed?: string[];
@@ -74,6 +82,7 @@ export function readGraph(stored: Record<string, unknown>): Graph {
         ),
       );
       const fields = list(node.fields) as ObjectField[];
+      const style = readElementStyle(node.style);
       return {
         id: String(node.id),
         type: String(node.type),
@@ -88,6 +97,9 @@ export function readGraph(stored: Record<string, unknown>): Graph {
         position: { x: Number(position.x ?? 0), y: Number(position.y ?? 0) },
         values: object(node.values),
         properties: object(node.properties),
+        ...(styleable(String(node.type)) && Object.keys(style).length
+          ? { style }
+          : {}),
         exposed: list(node.exposed).map(String),
         ...(unexposed.length ? { unexposed } : {}),
         ...(propertyOrder.length ? { propertyOrder } : {}),
@@ -242,6 +254,7 @@ export function newNode(
     values: {},
     properties: {},
     exposed: [],
+    ...(isDefaultHiddenInput(type, "class") ? { unexposed: ["class"] } : {}),
     groups: {},
   };
 }
@@ -569,6 +582,24 @@ export function setProperty(
     ...node,
     properties: { ...node.properties, [property]: value },
   }));
+}
+
+export function setStyle(
+  graph: Graph,
+  id: string,
+  key: StyleKey,
+  value: string | number | undefined,
+): Graph {
+  return replace(graph, id, (node) => {
+    if (node.style?.[key] === value) return node;
+    const { style = {}, ...rest } = node;
+    const declarations: ElementStyle = { ...style };
+    if (value === undefined) delete declarations[key];
+    else declarations[key] = value;
+    return Object.keys(declarations).length
+      ? { ...rest, style: declarations }
+      : rest;
+  });
 }
 
 export const groupPropertyId = (id: string) => `group:${id}`;

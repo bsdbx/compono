@@ -133,6 +133,7 @@ def _jsx_of(element: Element) -> Jsx:
         attributes=(
             ("key", element.key or None),
             ("class", element.class_name or None),
+            ("style", {name: value for name, value in element.style} or None),
             *element.attributes,
         ),
         children=element.children,
@@ -576,6 +577,7 @@ class _Generator:
                     wired_inputs=frozenset(
                         wire.to.socket for wire in self.wires_into(node.id)
                     ),
+                    style=node.style,
                 )
             )
         except NodeError as error:

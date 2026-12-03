@@ -237,7 +237,7 @@ def evaluate_graph(graph: PreviewGraph, _: SignedIn, types: NodeTypes) -> Evalua
         },
         wires=dict(evaluation.wires),
         render_error_wire=next(iter(path.refused), None),
-        rendered=to_json(rendered),
+        rendered=to_json(rendered, include_source=True),
         milliseconds=milliseconds,
     )
 

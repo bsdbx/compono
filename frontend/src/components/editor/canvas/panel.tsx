@@ -3,6 +3,10 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { InputSocket, NodeProperty, Prop } from "@/api/types";
 import { isComponentNode } from "@/components/editor/component-node";
+import {
+  type PropertiesTab,
+  styleable,
+} from "@/components/editor/element-style";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
@@ -41,7 +45,9 @@ import {
   setValue,
   unexpose,
 } from "./graph";
+import { isLongText } from "./long-text";
 import { NodeNameInput } from "./node-name-input";
+import { NodeStyle } from "./node-style";
 import { MENU_ITEM, MENU_SEPARATOR, PointerMenu } from "./pointer-menu";
 import { useRowDrag } from "./use-row-drag";
 
@@ -171,6 +177,7 @@ function PanelField({
   placeholder,
   menu,
   onChange,
+  multiline = false,
 }: {
   label: string;
   type: SocketType;
@@ -178,6 +185,7 @@ function PanelField({
   placeholder?: string | undefined;
   menu?: ChoiceMenu | undefined;
   onChange: (value: unknown) => void;
+  multiline?: boolean;
 }): ReactNode {
   switch (type.kind) {
     case "boolean":
@@ -216,6 +224,7 @@ function PanelField({
           onChange={onChange}
           showLabel={false}
           className={FIELD}
+          multiline={multiline}
         />
       );
     default:
@@ -295,7 +304,7 @@ function Row({
       data-exposed={exposed ? "true" : undefined}
       className={cn(
         ROW_STYLE,
-        "relative",
+        "relative h-auto min-h-8.5 py-0.75",
         !leading && "-mx-1.5",
         active ? "bg-highlight" : "hover:bg-highlight",
       )}
@@ -490,25 +499,22 @@ function PropertyList({
   );
 }
 
-function PropertiesHeading() {
-  return (
-    <h2 className="flex h-10.5 shrink-0 items-center border-border border-b px-3.5 font-semibold text-base">
-      Properties
-    </h2>
-  );
-}
-
 /** The panel with no node to show, like before the canvas has loaded. */
-export function PropertiesPlaceholder({ many = false }: { many?: boolean }) {
+export function PropertiesPlaceholder({
+  many = false,
+  tab = "node",
+}: {
+  many?: boolean;
+  tab?: PropertiesTab;
+}) {
   return (
-    <>
-      <PropertiesHeading />
-      <p className="mt-10.25 px-3.5 text-center text-muted-foreground text-base">
-        {many
+    <p className="mt-10.25 px-3.5 text-center text-muted-foreground text-base">
+      {tab === "style"
+        ? "Pick an element in the preview or select its node on the canvas."
+        : many
           ? "Select one node to edit its properties."
           : "Select a node to edit its properties."}
-      </p>
-    </>
+    </p>
   );
 }
 
@@ -599,6 +605,7 @@ function StructuredDefault({
     <div className="min-w-0 flex-1">
       <TextField
         label="Default JSON"
+        multiline
         value={draft ?? saved}
         placeholder={type.kind === "list" ? "[ … ]" : "{ … }"}
         showLabel={false}
@@ -787,6 +794,7 @@ function PropDetails({ prop }: { prop: Prop }) {
       <Row label="Description">
         <TextField
           label="Description"
+          multiline
           value={prop.description ?? ""}
           placeholder="Usage notes"
           showLabel={false}
@@ -1152,7 +1160,13 @@ function LoopSettings({ node }: { node: GraphNode }) {
 }
 
 /** The selected node's fields and, for Component Input, the component's public props. */
-export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
+export function PropertiesPanel({
+  selected,
+  tab = "node",
+}: {
+  selected: readonly string[];
+  tab?: PropertiesTab;
+}) {
   const canvas = useCanvas();
   const toast = useToast();
   const root = useRef<HTMLDivElement>(null);
@@ -1197,10 +1211,17 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
       ? canvas.graph.nodes.find((each) => each.id === selected[0])
       : undefined;
   const nodeType = node && canvas.nodeTypes.get(node.type);
-  if (node === undefined || nodeType === undefined) {
+  if (tab === "style" && node && styleable(node.type)) {
+    return (
+      <div ref={root} className="min-h-0 flex-1 overflow-y-auto">
+        <NodeStyle key={node.id} node={node} />
+      </div>
+    );
+  }
+  if (tab === "style" || node === undefined || nodeType === undefined) {
     return (
       <div ref={root} className="flex min-h-0 flex-1 flex-col">
-        <PropertiesPlaceholder many={selected.length > 1} />
+        <PropertiesPlaceholder tab={tab} many={selected.length > 1} />
       </div>
     );
   }
@@ -1268,6 +1289,10 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
             : hints?.[property.id]
         }
         onChange={setOn(property.id)}
+        multiline={
+          node !== undefined &&
+          isLongText(node.type, property.id, node.properties.subtype)
+        }
       />
     );
   }
@@ -1281,6 +1306,10 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
         value={node?.values[input.id] ?? input.default}
         menu={node && choiceMenuOf(node.type, input.id)}
         placeholder={hints?.[input.id]}
+        multiline={
+          node !== undefined &&
+          isLongText(node.type, input.id, node.properties.subtype)
+        }
         onChange={(value) =>
           canvas.edit(
             (graph) => setValue(graph, id, input.id, value),
@@ -1479,7 +1508,6 @@ export function PropertiesPanel({ selected }: { selected: readonly string[] }) {
 
   return (
     <div ref={root} className="flex min-h-0 flex-1 flex-col">
-      <PropertiesHeading />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {node.type === "component-input" ? (
           <section aria-label="Props" className="px-3.5 pt-3.5 pb-3">

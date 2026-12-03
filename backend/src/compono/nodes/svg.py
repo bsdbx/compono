@@ -38,7 +38,9 @@ from compono.nodes._markup import (
     jsx_children,
     optional_text,
     selected_tag,
+    style_code,
     tagged_code,
+    visual_style,
 )
 
 CONTAINERS: Final = ("svg", "g")
@@ -124,13 +126,16 @@ def _evaluate(context: EvaluateContext) -> Mapping[str, Value]:
         attributes += (("aria-label", label),)
     if hidden is not None:
         attributes += (("aria-hidden", hidden),)
+    class_name = text(context.inputs["class"])
     return {
         "element": Element(
             tag=tag,
-            class_name=text(context.inputs["class"]),
+            class_name=class_name,
             attributes=attributes,
             children=element_children(context.groups.get("children", ())),
             key=text(context.properties["key"]),
+            style=visual_style(context.style, class_name),
+            source=(context.node_id, context.runtime.component),
         )
     }
 
@@ -154,6 +159,7 @@ def _code(context: CodeContext) -> Mapping[str, Code]:
             attributes=(
                 ("key", optional_text(context.properties["key"])),
                 ("class", optional_text(context.inputs["class"])),
+                ("style", style_code(context.style, context.inputs["class"])),
                 *((name, value) for _, name, value in fields if isinstance(tag, str)),
                 ("aria-label", optional_text(context.properties["aria-label"])),
                 ("aria-hidden", aria_flag_code(context.properties["aria-hidden"])),

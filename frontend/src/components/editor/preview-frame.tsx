@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import type { StateValue } from "@/api/types";
+import { type PreviewSource, readPreviewSource } from "./element-style";
 import {
   isStateValue,
   PREVIEW_EVENTS,
@@ -24,17 +25,40 @@ export type { PreviewZoom } from "./preview-view";
 
 const FRAME = `<!doctype html>
 <html><head><meta charset="utf-8">
-<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>
+<script async src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>
 <style>
 html, body { margin: 0; width: 100%; height: 100%; overflow: clip; color-scheme: dark; background: transparent; }
 #preview-content { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 #preview-content > * { flex-shrink: 0; }
 html[data-panning], html[data-panning] * { cursor: grabbing !important; user-select: none !important; }
+html[data-inspecting]:not([data-panning]), html[data-inspecting]:not([data-panning]) * { cursor: crosshair !important; }
+html[data-inspecting] [data-compono-source] { pointer-events: auto !important; }
+[data-compono-inspect-hover] { outline: 2px solid #8a8ff0 !important; outline-offset: 2px !important; }
 </style></head><body><div id="preview-content"></div>
 <script>
 const root = document.getElementById("preview-content");
 let pan, revision = 0, shift = { x: 0, y: 0 }, scheduled = false, previous = "";
+let inspecting = false, hovered = null, pressed = null, suppressPointerClick = false;
 function send(action, data = {}) { parent.postMessage({ type: "compono:preview-" + action, ...data }, "*"); }
+function inspectTarget(element) {
+  const target = element instanceof Element ? element.closest("[data-compono-source]") : null;
+  return target && root.contains(target) ? target : null;
+}
+function highlight(element) {
+  if (hovered === element) return;
+  hovered?.removeAttribute("data-compono-inspect-hover");
+  hovered = element;
+  hovered?.setAttribute("data-compono-inspect-hover", "");
+}
+function inspectMode(active) {
+  inspecting = active;
+  document.documentElement.toggleAttribute("data-inspecting", active);
+  if (!active) { pressed = null; highlight(null); }
+}
+function pickElement(target) {
+  const source = target?.getAttribute("data-compono-source");
+  if (source) send("inspect", { revision, source });
+}
 function measure() {
   scheduled = false;
   const rects = [...root.querySelectorAll("*")].flatMap(element =>
@@ -106,26 +130,48 @@ addEventListener("message", event => {
   if (event.source !== parent) return;
   const data = event.data;
   if (data?.type === "compono:preview-html" && typeof data.html === "string") {
-    finishPan(); revision = data.revision; replaceContent(data.html); observe(); schedule();
+    finishPan(); highlight(null); revision = data.revision; replaceContent(data.html); observe(); schedule();
   } else if (data?.type === "compono:preview-view" && Number.isFinite(data.x) && Number.isFinite(data.y)) {
     shift = { x: data.x, y: data.y };
     root.style.transform = "translate(" + shift.x + "px," + shift.y + "px)";
+  } else if (data?.type === "compono:preview-inspect-mode") {
+    inspectMode(data.active === true);
   }
 });
 addEventListener("pointerdown", event => {
+  if (event.button === 0) {
+    suppressPointerClick = inspecting;
+    if (inspecting) {
+      event.preventDefault();
+      pressed = { pointer: event.pointerId, target: inspectTarget(event.target) };
+      return;
+    }
+  }
   if (event.button !== 1) return;
   event.preventDefault(); pan = { pointer: event.pointerId, x: event.screenX, y: event.screenY };
   document.documentElement.setPointerCapture(event.pointerId);
   document.documentElement.setAttribute("data-panning", ""); send("pan", { phase: "start" });
 });
 addEventListener("pointermove", event => {
+  if (inspecting && !pan) highlight(inspectTarget(event.target));
   if (!pan || event.pointerId !== pan.pointer) return;
   event.preventDefault();
   const x = event.screenX - pan.x, y = event.screenY - pan.y;
   pan.x = event.screenX; pan.y = event.screenY; send("pan", { phase: "move", x, y });
 });
-addEventListener("pointerup", finishPan);
-addEventListener("pointercancel", finishPan);
+document.documentElement.addEventListener("pointerleave", () => highlight(null));
+addEventListener("pointerup", event => {
+  if (inspecting && pressed?.pointer === event.pointerId) {
+    const target = inspectTarget(event.target);
+    if (pressed.target === target) pickElement(target);
+    pressed = null;
+  }
+  finishPan();
+});
+addEventListener("pointercancel", event => {
+  if (pressed?.pointer === event.pointerId) pressed = null;
+  finishPan();
+});
 addEventListener("lostpointercapture", finishPan);
 addEventListener("blur", finishPan);
 addEventListener("auxclick", event => { if (event.button === 1) event.preventDefault(); });
@@ -142,6 +188,13 @@ function submit(event, form, button) {
 }
 addEventListener("click", event => {
   if (!(event.target instanceof Element)) return;
+  if (inspecting || (suppressPointerClick && event.detail > 0)) {
+    event.preventDefault();
+    // Native disabled controls can send pointer events without ever emitting click.
+    // A keyboard click has no pointer event and can select directly.
+    if (inspecting && event.detail === 0) pickElement(inspectTarget(event.target));
+    return;
+  }
   if (event.target.closest("a")) event.preventDefault();
   action(event.target.closest("[data-compono-actions~='click']"), "click", null);
   const button = event.target.closest("button,input");
@@ -167,8 +220,11 @@ addEventListener("wheel", event => {
   if (event.ctrlKey || event.metaKey) send("zoom", { delta: event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1) });
 }, { passive: false });
 addEventListener("keydown", event => {
+  if (inspecting && event.key === "Escape") {
+    event.preventDefault(); inspectMode(false); send("cancel-inspect"); return;
+  }
   const target = event.target;
-  if (event.key === "Enter" && !event.isComposing && target instanceof HTMLInputElement && target.type !== "checkbox" && target.form) {
+  if (!inspecting && event.key === "Enter" && !event.isComposing && target instanceof HTMLInputElement && target.type !== "checkbox" && target.form) {
     const button = [...target.form.elements].find(element => (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.type === "submit");
     if (!button?.disabled) submit(event, target.form, button);
   }
@@ -180,7 +236,7 @@ addEventListener("keydown", event => {
 addEventListener("resize", schedule);
 document.fonts.ready.then(schedule);
 document.fonts.addEventListener("loadingdone", schedule);
-observe(); schedule();
+observe(); schedule(); send("ready");
 </script></body></html>`;
 
 /** A fixed document behind one bounded camera. Neither document nor panel scrolls. */
@@ -194,6 +250,9 @@ export function PreviewFrame({
   onZoomChange,
   onScaleChange,
   onAction,
+  inspecting = false,
+  onInspect,
+  onCancelInspect,
 }: {
   html: string;
   width: number;
@@ -204,6 +263,9 @@ export function PreviewFrame({
   onZoomChange?: (zoom: number) => void;
   onScaleChange?: (scale: number) => void;
   onAction?: (id: string, event: PreviewEvent, value: StateValue) => void;
+  inspecting?: boolean;
+  onInspect?: (source: PreviewSource) => void;
+  onCancelInspect?: () => void;
 }) {
   const box = useRef<HTMLElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -226,26 +288,36 @@ export function PreviewFrame({
     scale,
   );
   const live = useRef({
+    html,
     box: boxSize,
     size: { width, height },
     content,
     pan: view.pan,
+    offset: view.content,
     scale,
     key,
     sizeKey,
     onZoomChange,
     onAction,
+    inspecting,
+    onInspect,
+    onCancelInspect,
   });
   live.current = {
+    html,
     box: boxSize,
     size: { width, height },
     content,
     pan: view.pan,
+    offset: view.content,
     scale,
     key,
     sizeKey,
     onZoomChange,
     onAction,
+    inspecting,
+    onInspect,
+    onCancelInspect,
   };
 
   const move = useCallback((x: number, y: number, relative = true) => {
@@ -290,19 +362,29 @@ export function PreviewFrame({
   }, []);
 
   useEffect(() => sendHtml(html), [html, sendHtml]);
+  const sendInspectMode = useCallback((active: boolean) => {
+    frame.current?.contentWindow?.postMessage(
+      { type: "compono:preview-inspect-mode", active },
+      "*",
+    );
+  }, []);
+  const sendView = useCallback((offset: Point) => {
+    frame.current?.contentWindow?.postMessage(
+      { type: "compono:preview-view", ...offset },
+      "*",
+    );
+  }, []);
+  useEffect(() => sendInspectMode(inspecting), [inspecting, sendInspectMode]);
   useEffect(() => {
     onScaleChange?.(scale);
   }, [scale, onScaleChange]);
   const contentX = view.content.x;
   const contentY = view.content.y;
   useEffect(() => {
-    frame.current?.contentWindow?.postMessage(
-      { type: "compono:preview-view", x: contentX, y: contentY },
-      "*",
-    );
-  }, [contentX, contentY]);
+    sendView({ x: contentX, y: contentY });
+  }, [contentX, contentY, sendView]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function receive(event: MessageEvent) {
       if (
         !frame.current?.contentWindow ||
@@ -311,7 +393,11 @@ export function PreviewFrame({
         return;
       const data = event.data,
         now = live.current;
-      if (
+      if (data?.type === "compono:preview-ready") {
+        sendHtml(now.html);
+        sendInspectMode(now.inspecting);
+        sendView(now.offset);
+      } else if (
         data?.type === "compono:preview-bounds" &&
         data.revision === revision.current &&
         data.width === now.size.width &&
@@ -341,6 +427,23 @@ export function PreviewFrame({
         isStateValue(data.value)
       ) {
         now.onAction?.(data.id, data.event, data.value);
+      } else if (
+        now.inspecting &&
+        data?.type === "compono:preview-inspect" &&
+        data.revision === revision.current &&
+        typeof data.source === "string"
+      ) {
+        try {
+          const source = readPreviewSource(JSON.parse(data.source));
+          if (source) now.onInspect?.(source);
+        } catch {
+          // Ignore malformed picker messages.
+        }
+      } else if (
+        now.inspecting &&
+        data?.type === "compono:preview-cancel-inspect"
+      ) {
+        now.onCancelInspect?.();
       } else if (data?.type === "compono:preview-pan") {
         if (data.phase === "start") setPanning(true);
         else if (data.phase === "end") setPanning(false);
@@ -359,7 +462,7 @@ export function PreviewFrame({
     }
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [move]);
+  }, [move, sendHtml, sendInspectMode, sendView]);
 
   function finishPan() {
     const current = drag.current;
@@ -417,13 +520,6 @@ export function PreviewFrame({
           title="Preview"
           sandbox="allow-scripts"
           srcDoc={FRAME}
-          onLoad={() => {
-            sendHtml(html);
-            frame.current?.contentWindow?.postMessage(
-              { type: "compono:preview-view", ...view.content },
-              "*",
-            );
-          }}
           className="absolute inset-0 border-0"
           style={{ width, height }}
         />

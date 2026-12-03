@@ -115,7 +115,7 @@ test("a rendered component shows in a sandboxed frame even with unrelated wire e
   // Scripts run for Tailwind, but in a frame of its own origin
   expect(frame).toHaveAttribute("sandbox", "allow-scripts");
   expect(frame.getAttribute("srcdoc")).toContain(
-    "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3",
+    '<script async src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3">',
   );
   expect(frame).toHaveStyle({ width: "1280px" });
   expect(

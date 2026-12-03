@@ -1,4 +1,4 @@
-/* Only the dialog, menu, sheet and toast transitions used by Compono. */
+/* Dialog, menu, sheet, toast and accordion transitions. */
 @property --tw-enter-opacity {
   syntax: "*";
   inherits: false;
@@ -43,6 +43,8 @@
 @theme inline {
   --animate-in: enter var(--tw-duration, 0.15s) var(--tw-ease, ease);
   --animate-out: exit var(--tw-duration, 0.15s) var(--tw-ease, ease);
+  --animate-accordion-open: accordion-open 160ms ease-out;
+  --animate-accordion-close: accordion-close 140ms ease-in;
   @keyframes enter {
     from {
       opacity: var(--tw-enter-opacity);
@@ -71,6 +73,22 @@
           var(--tw-exit-scale),
           var(--tw-exit-scale)
         );
+    }
+  }
+  @keyframes accordion-open {
+    from {
+      height: 0;
+    }
+    to {
+      height: var(--radix-accordion-content-height);
+    }
+  }
+  @keyframes accordion-close {
+    from {
+      height: var(--radix-accordion-content-height);
+    }
+    to {
+      height: 0;
     }
   }
 }

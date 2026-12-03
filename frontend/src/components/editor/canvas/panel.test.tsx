@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { NodeTypeInfo } from "@/api/types";
 import { Toasts } from "@/components/ui/toast";
+import type { PropertiesTab } from "../element-style";
 import { CanvasContext, type CanvasState } from "./context";
 import {
   type Graph,
@@ -118,7 +119,12 @@ function graph(change: Partial<Graph> = {}): Graph {
   };
 }
 
-function show(selected: string[], current = graph(), refused: string[] = []) {
+function show(
+  selected: string[],
+  current = graph(),
+  refused: string[] = [],
+  tab?: PropertiesTab,
+) {
   const edit = vi.fn<CanvasState["edit"]>();
   const canvas: CanvasState = {
     graph: current,
@@ -139,7 +145,7 @@ function show(selected: string[], current = graph(), refused: string[] = []) {
   const { unmount } = render(
     <Toasts>
       <CanvasContext value={canvas}>
-        <PropertiesPanel selected={selected} />
+        <PropertiesPanel selected={selected} {...(tab && { tab })} />
       </CanvasContext>
     </Toasts>,
   );
@@ -162,13 +168,45 @@ test("with several nodes selected, the panel asks for one", () => {
   ).toBeInTheDocument();
 });
 
+test("the Style section writes visual settings without changing Class name", () => {
+  const { edited } = show(["h3"], graph(), [], "style");
+  expect(
+    screen.getByText("Class name takes priority over these settings."),
+  ).toBeInTheDocument();
+  const background = screen.getByRole("button", { name: "Pick background" });
+  const hex = screen.getByRole("textbox", { name: "Background" });
+  expect(hex.compareDocumentPosition(background)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  fireEvent.click(background);
+  const picker = screen.getByRole("dialog", { name: "Pick background" });
+  expect(
+    within(picker).getByRole("slider", { name: "Hue" }),
+  ).toBeInTheDocument();
+  fireEvent.keyDown(
+    within(picker).getByRole("button", { name: "Saturation and brightness" }),
+    { key: "ArrowLeft" },
+  );
+  expect(edited()?.nodes[0]?.style).toEqual({ backgroundColor: "#ff0303" });
+  fireEvent.keyDown(picker, { key: "Escape" });
+  expect(picker).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Padding" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  const padding = screen.getByRole("textbox", { name: "Padding" });
+  expect(padding).toHaveAttribute("placeholder", "0");
+  expect(edited()?.nodes[0]?.style).not.toHaveProperty("padding");
+  fireEvent.change(padding, {
+    target: { value: "18" },
+  });
+  expect(edited()?.nodes[0]).toMatchObject({
+    style: { padding: 18 },
+    values: { class: "uppercase" },
+  });
+});
+
 test("a selected node lists properties and default inputs together", () => {
   const { edited } = show(["h3"]);
 
-  expect(
-    screen.getByRole("heading", { level: 2, name: "Properties" }),
-  ).toBeInTheDocument();
-  expect(screen.getAllByRole("heading")).toHaveLength(1);
   const properties = screen.getByRole("region", { name: "Properties" });
   const identifier = within(properties).getByLabelText("ID");
   expect(identifier).toHaveValue("");
@@ -188,9 +226,11 @@ test("a selected node lists properties and default inputs together", () => {
   const className = within(properties).getByLabelText("Class name");
   expect(className).toHaveValue("uppercase");
   expect(className).toHaveAttribute("placeholder", "Tailwind classes");
+  expect(className).toBeInstanceOf(HTMLTextAreaElement);
+  expect(identifier).toBeInstanceOf(HTMLInputElement);
   expect(className.closest("[data-menu]")).toHaveAttribute(
-    "data-exposed",
-    "true",
+    "data-menu",
+    "hidden-input:class",
   );
   expect(within(properties).getByText("Wired")).toBeInTheDocument();
   expect(
@@ -316,7 +356,7 @@ test("Children can be unexposed and exposed again without changing other inputs"
   fireEvent.contextMenu(screen.getByText("Children", { exact: true }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Unexpose" }));
   const hidden = pruneDisconnectedRows(start, first.edited() ?? start);
-  expect(hidden.nodes[0]?.unexposed).toEqual(["group:children"]);
+  expect(hidden.nodes[0]?.unexposed).toEqual(["class", "group:children"]);
   expect(hidden.nodes[0]?.groups.children).toEqual(["manual"]);
   expect(hidden.wires.map((wire) => wire.id)).toEqual(["w1"]);
   first.unmount();
@@ -328,7 +368,7 @@ test("Children can be unexposed and exposed again without changing other inputs"
   fireEvent.contextMenu(row);
   fireEvent.click(screen.getByRole("menuitem", { name: "Expose" }));
   const exposed = second.edited();
-  expect(exposed?.nodes[0]?.unexposed).toBeUndefined();
+  expect(exposed?.nodes[0]?.unexposed).toEqual(["class"]);
   expect(exposed?.nodes[0]?.exposed).toEqual(["title"]);
   expect(exposed?.nodes[0]?.propertyOrder).toEqual(
     start.nodes[0]?.propertyOrder,
@@ -410,7 +450,7 @@ test("a wired default input can move into Properties and be exposed again with t
   fireEvent.contextMenu(within(initialProperties).getByText("Text"));
   fireEvent.click(screen.getByRole("menuitem", { name: "Unexpose" }));
   const hidden = initial.edited();
-  expect(hidden?.nodes[0]?.unexposed).toEqual(["text"]);
+  expect(hidden?.nodes[0]?.unexposed).toEqual(["class", "text"]);
   expect(hidden?.wires).toEqual([]);
   initial.unmount();
 
@@ -470,10 +510,6 @@ test("unexposing a value input restores its inline field", () => {
 test("Component Input lists the props, and adds one", () => {
   const { edited } = show(["input"]);
 
-  expect(screen.getAllByRole("heading")).toHaveLength(1);
-  expect(
-    screen.getByRole("heading", { name: "Properties" }),
-  ).toBeInTheDocument();
   const props = screen.getByRole("region", { name: "Props" });
   expect(
     within(props).getByRole("button", { name: "Rename price" }).closest("li"),

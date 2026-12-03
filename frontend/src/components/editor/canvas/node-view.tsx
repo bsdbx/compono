@@ -20,6 +20,7 @@ import {
   setValue,
 } from "./graph";
 import { GroupSockets } from "./group-sockets";
+import { isLongText } from "./long-text";
 import { NodeFrame } from "./node-frame";
 import { collapsedHeight, collapsedSocket } from "./node-size";
 import { SocketHandle } from "./socket-handle";
@@ -125,6 +126,7 @@ function Field({
   onChange,
   showLabel = true,
   showChoiceLabel = false,
+  multiline = false,
 }: {
   label: string;
   type: SocketType;
@@ -133,6 +135,7 @@ function Field({
   onChange: (value: unknown) => void;
   showLabel?: boolean;
   showChoiceLabel?: boolean;
+  multiline?: boolean;
 }): ReactNode {
   switch (type.kind) {
     case "choice":
@@ -174,6 +177,7 @@ function Field({
           value={typeof value === "string" ? value : ""}
           onChange={onChange}
           showLabel={showLabel}
+          multiline={multiline}
         />
       );
     default:
@@ -237,6 +241,7 @@ function InputRow({
           type={input.type}
           value={value}
           menu={choiceMenuOf(node.type, input.id)}
+          multiline={isLongText(node.type, input.id, node.properties.subtype)}
           showChoiceLabel={
             node.type === "object" ||
             node.type === "set-field" ||
@@ -294,6 +299,7 @@ function OnNodeValue({
       type={property.type}
       value={value}
       onChange={change}
+      multiline={isLongText(node.type, property.id, node.properties.subtype)}
       // A Text node's value is its whole field
       showLabel={property.type.kind !== "text"}
     />

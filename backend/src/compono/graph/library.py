@@ -1,6 +1,7 @@
 """A project's saved components as node types."""
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Final
 from uuid import UUID
 
@@ -70,7 +71,10 @@ def with_components(
                     types,
                     prop_values=context.inputs,
                     iterations=context.iterations,
-                    runtime=context.runtime.at(context.node_id),
+                    runtime=replace(
+                        context.runtime.at(context.node_id),
+                        component=kind.removeprefix(COMPONENT_TYPE_PREFIX),
+                    ),
                 )
             finally:
                 active.remove(kind)

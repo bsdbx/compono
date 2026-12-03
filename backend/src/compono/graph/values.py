@@ -1,7 +1,7 @@
 """The values that travel along wires, and their JSON."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
@@ -52,6 +52,9 @@ class Element:
     interaction: str = ""
     actions: tuple[tuple[str, Action], ...] = ()
     controlled: bool = False
+    style: tuple[tuple[str, str], ...] = ()
+    # Which node the Preview can select. The component is absent for the open graph.
+    source: tuple[str, str | None] | None = field(default=None, compare=False)
 
 
 # Lists use immutable tuples so the same value can safely feed more than one wire.
@@ -197,7 +200,7 @@ def _article(name: str) -> str:
     return f"an {name}" if name[0] in "AEIOU" else f"a {name}"
 
 
-def to_json(value: Value) -> JsonValue:
+def to_json(value: Value, *, include_source: bool = False) -> JsonValue:
     """The value as JSON, as the API answers it."""
     match value:
         case Element():
@@ -207,9 +210,17 @@ def to_json(value: Value) -> JsonValue:
                 "className": value.class_name,
                 "attributes": dict(value.attributes),
                 "children": [
-                    child if isinstance(child, str) else to_json(child)
+                    child
+                    if isinstance(child, str)
+                    else to_json(child, include_source=include_source)
                     for child in value.children
                 ],
+                **({"style": dict(value.style)} if value.style else {}),
+                **(
+                    {"source": list(value.source)}
+                    if include_source and value.source
+                    else {}
+                ),
                 **({"interaction": value.interaction} if value.interaction else {}),
                 **({"controlled": True} if value.controlled else {}),
                 **(

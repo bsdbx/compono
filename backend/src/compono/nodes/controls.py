@@ -27,7 +27,13 @@ from compono.graph.sockets import (
     TextType,
 )
 from compono.graph.values import AttributeValue, Element, Value
-from compono.nodes._markup import aria_flag, aria_flag_code, optional_text
+from compono.nodes._markup import (
+    aria_flag,
+    aria_flag_code,
+    optional_text,
+    style_code,
+    visual_style,
+)
 
 TEXT: Final = TextType()
 BOOLEAN: Final = BooleanType()
@@ -119,21 +125,28 @@ def _evaluate(kind: str, context: EvaluateContext) -> Mapping[str, Value]:
         )
         attrs = tuple((name, field) for name, field in attrs if name != "placeholder")
     actions = _actions(context)
+    class_name = text(context.inputs["class"])
     return {
         "element": Element(
             "input" if kind == "checkbox" else kind,
-            text(context.inputs["class"]),
+            class_name,
             attrs,
             children,
             interaction=context.runtime.key(context.node_id),
             actions=actions,
             controlled="value" in context.wired_inputs and bool(actions),
+            style=visual_style(context.style, class_name),
+            source=(context.node_id, context.runtime.component),
         )
     }
 
 
 def _code(kind: str, context: CodeContext) -> Mapping[str, Code]:
-    attrs: list[tuple[str, Code]] = [("class", optional_text(context.inputs["class"]))]
+    class_name = context.inputs["class"]
+    attrs: list[tuple[str, Code]] = [
+        ("class", optional_text(class_name)),
+        ("style", style_code(context.style, class_name)),
+    ]
     attrs.extend(
         (name, optional_text(context.properties.get(name)))
         for name in (*COMMON_TEXT, "placeholder")
