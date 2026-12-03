@@ -199,11 +199,19 @@ ARIA_FLAGS: Final = {
 def _element_sockets(context: SocketsContext) -> Sockets:
     tag = selected_tag(context, TAG, "div")
     has_content = tag not in VOID
+    # Keep a saved table header scope or wire usable without offering it on new nodes.
+    has_scope = context.typed.get("scope") not in (None, "") or "scope" in context.wired
     conditional = (
         (HREF, tag == "a"),
         (SRC, tag == "img"),
         (ALT, tag == "img"),
-        *((field.socket, tag in field.tags) for field in TAG_ATTRIBUTES),
+        *(
+            (
+                field.socket,
+                tag in field.tags and (field.socket.id != "scope" or has_scope),
+            )
+            for field in TAG_ATTRIBUTES
+        ),
         *((socket, tag == required) for required, socket, _ in EVENTS.values()),
         (CONTENT, has_content),
     )

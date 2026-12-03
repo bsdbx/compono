@@ -440,6 +440,33 @@ def test_semantic_attributes_follow_the_element_tag() -> None:
     assert output(evaluation, "section", "element") == Element("section")
 
 
+def test_table_header_only_shows_scope_when_saved_or_wired() -> None:
+    result = run(
+        [
+            node("fresh", "element", values={"tag": "th"}),
+            node("saved", "element", values={"tag": "th", "scope": "row"}),
+            node("wired", "element", values={"tag": "th"}),
+            node("choice", "choice", properties={"value": "col"}),
+        ],
+        [wire("scope", "choice.value", "wired.scope")],
+    )
+
+    assert {socket.id for socket in result.nodes["fresh"].sockets.inputs} == {
+        "tag",
+        "colspan",
+        "rowspan",
+        "text",
+        "class",
+    }
+    assert not result.wires
+    assert output(result, "saved", "element") == Element(
+        "th", attributes=(("scope", "row"),)
+    )
+    assert output(result, "wired", "element") == Element(
+        "th", attributes=(("scope", "col"),)
+    )
+
+
 def test_svg_shapes_keep_their_attributes_and_child_order() -> None:
     evaluation = run(
         [

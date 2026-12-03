@@ -40,6 +40,27 @@ const ELEMENT: NodeTypeInfo = {
       default: false,
       on_node: false,
     },
+    {
+      id: "aria-label",
+      label: "Accessible label",
+      type: { kind: "text" },
+      default: "",
+      on_node: false,
+    },
+    {
+      id: "aria-pressed",
+      label: "Pressed",
+      type: { kind: "boolean" },
+      default: null,
+      on_node: false,
+    },
+    {
+      id: "tabindex",
+      label: "Tab index",
+      type: { kind: "number", integer: true },
+      default: null,
+      on_node: false,
+    },
   ],
   sockets: {
     inputs: [
@@ -218,6 +239,9 @@ test("a selected node lists properties and default inputs together", () => {
   expect(
     within(properties).getByRole("switch", { name: "Hidden" }),
   ).toBeInTheDocument();
+  expect(within(properties).queryByLabelText("Accessible label")).toBeNull();
+  expect(within(properties).queryByLabelText("Pressed")).toBeNull();
+  expect(within(properties).queryByLabelText("Tab index")).toBeNull();
   // Text has a wire, so the row offers actions instead of a field
   expect(screen.queryByRole("region", { name: "Inputs" })).toBeNull();
   expect(
@@ -441,6 +465,34 @@ test("an exposed property is marked in the list and can unexpose from its menu",
   expect(screen.queryByRole("menuitem", { name: "Expose" })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "Unexpose" }));
   expect(edited()?.nodes[0]?.exposed).toEqual([]);
+});
+
+test("saved metadata and connected metadata inputs remain editable", () => {
+  const current = graph();
+  const [element, input] = current.nodes;
+  if (!element || !input) throw new Error("Expected the Element and its input");
+  current.nodes = [
+    {
+      ...element,
+      properties: { "aria-pressed": false, tabindex: 0 },
+      exposed: ["aria-label"],
+    },
+    input,
+  ];
+  current.wires.push({
+    id: "label",
+    from: { node: input.id, socket: "p2" },
+    to: { node: element.id, socket: "aria-label" },
+  });
+  const { edited } = show([element.id], current);
+
+  expect(screen.getByRole("switch", { name: "Pressed" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Tab index")).toHaveValue("0");
+  const label = screen.getByText("Accessible label");
+  expect(label.closest("[data-menu]")).toHaveTextContent("Wired");
+  fireEvent.contextMenu(label);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Unexpose" }));
+  expect(edited()?.wires.map(({ id }) => id)).toEqual(["w1"]);
 });
 
 test("a wired default input can move into Properties and be exposed again with the same value and socket ID", () => {

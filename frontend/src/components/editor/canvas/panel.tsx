@@ -55,6 +55,16 @@ const FIELD = "h-7 text-sm";
 const ROW_STYLE =
   "flex h-8.5 items-center rounded-md px-1.5 transition-colors duration-100";
 
+const MARKUP_METADATA: Readonly<Record<string, readonly string[]>> = {
+  element: ["key", "role", "tabindex"],
+  fragment: ["key"],
+  "svg-element": ["key"],
+  input: ["autocomplete"],
+  textarea: ["autocomplete"],
+  checkbox: ["autocomplete"],
+  select: ["autocomplete"],
+};
+
 const FIELD_HINTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
   {
     element: {
@@ -1242,9 +1252,15 @@ export function PropertiesPanel({
       .filter((wire) => !canvas.refused.has(wire.id))
       .map((wire) => wire.to.socket),
   );
-  const properties = (
-    node.type === "for-each" ? [] : nodeType.properties
-  ).toSorted((a, b) => Number(b.on_node) - Number(a.on_node));
+  const metadata = MARKUP_METADATA[node.type];
+  const properties = (node.type === "for-each" ? [] : nodeType.properties)
+    .filter(({ id, default: initial }) => {
+      if (!id.startsWith("aria-") && !metadata?.includes(id)) return true;
+      // Keep metadata editable when an existing graph uses it.
+      const value = node.properties[id];
+      return node.exposed.includes(id) || (value != null && value !== initial);
+    })
+    .toSorted((a, b) => Number(b.on_node) - Number(a.on_node));
   const hints = FIELD_HINTS[node.type];
   const defaults = node.type === "object" ? [] : defaultInputsOf(canvas, node);
   const groups = socketsOf(canvas, id, node.type).groups;
